@@ -1,0 +1,8 @@
+# Keep gitleaks' default rules; only allow the documented local-only
+# placeholder tokens used in README, docker-compose and the local k8s overlay.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Local development placeholder API tokens"
+regexes = ['''^(local-)?dev-token$''']
