@@ -1,0 +1,19 @@
+[package]
+name = "conveyor-core"
+description = "Domain model, rules and storage port for the conveyor job queue. No IO."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+chrono.workspace = true
+cron.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

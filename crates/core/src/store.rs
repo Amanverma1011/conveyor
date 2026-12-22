@@ -1,0 +1,91 @@
+use std::future::Future;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::cron_schedule::{CronSchedule, NewCronSchedule};
+use crate::error::Result;
+use crate::job::{EnqueueOutcome, Job, Lease, ListFilter, NewJob, QueueStats};
+use crate::retry::{FailureOutcome, RetryPolicy};
+
+/// The storage port. The runtime and the API are written against this trait only;
+/// `conveyor-postgres` is the production adapter.
+///
+/// Contract every implementation must keep:
+/// * `claim` never hands the same attempt to two workers.
+/// * `heartbeat`, `complete` and `fail` succeed only for the current lease token and
+///   return [`crate::CoreError::LeaseLost`] otherwise.
+/// * `enqueue` with an idempotency key already used in that queue returns the
+///   existing job as [`EnqueueOutcome::Duplicate`].
+/// * `enqueue_due_cron` creates at most one job per schedule tick, even when called
+///   concurrently from many replicas.
+pub trait JobStore: Send + Sync + 'static {
+    fn enqueue(&self, job: NewJob) -> impl Future<Output = Result<EnqueueOutcome>> + Send;
+
+    /// Bulk insert for high-volume producers. No idempotency keys.
+    fn enqueue_many(&self, jobs: Vec<NewJob>) -> impl Future<Output = Result<u64>> + Send;
+
+    fn get(&self, id: Uuid) -> impl Future<Output = Result<Job>> + Send;
+
+    fn list(&self, filter: ListFilter) -> impl Future<Output = Result<Vec<Job>>> + Send;
+
+    /// Atomically takes up to `limit` ready jobs from `queue`, highest priority and
+    /// oldest `run_at` first, and leases them to `worker_id`.
+    fn claim(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<Job>>> + Send;
+
+    /// Extends the lease by the job's timeout.
+    fn heartbeat(&self, lease: Lease) -> impl Future<Output = Result<()>> + Send;
+
+    fn complete(&self, lease: Lease) -> impl Future<Output = Result<()>> + Send;
+
+    fn fail(
+        &self,
+        lease: Lease,
+        error: &str,
+        outcome: FailureOutcome,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Cancels a job that is not running and not finished.
+    fn cancel(&self, id: Uuid) -> impl Future<Output = Result<Job>> + Send;
+
+    /// Moves a dead job back to `available` with a fresh attempt budget.
+    fn requeue_dead(&self, id: Uuid) -> impl Future<Output = Result<Job>> + Send;
+
+    /// Takes back up to `limit` running jobs whose lease expired (crashed or stuck
+    /// workers) and retries or buries them according to `policy`.
+    fn reap_expired(
+        &self,
+        policy: &RetryPolicy,
+        limit: u32,
+    ) -> impl Future<Output = Result<u64>> + Send;
+
+    /// Deletes finished jobs older than `older_than`, at most `limit` per call.
+    fn purge_finished(
+        &self,
+        older_than: DateTime<Utc>,
+        limit: u32,
+    ) -> impl Future<Output = Result<u64>> + Send;
+
+    fn stats(&self, queue: &str) -> impl Future<Output = Result<QueueStats>> + Send;
+
+    fn upsert_schedule(
+        &self,
+        schedule: NewCronSchedule,
+    ) -> impl Future<Output = Result<CronSchedule>> + Send;
+
+    fn list_schedules(&self) -> impl Future<Output = Result<Vec<CronSchedule>>> + Send;
+
+    fn delete_schedule(&self, name: &str) -> impl Future<Output = Result<()>> + Send;
+
+    /// Enqueues one job for every due schedule and advances it. Returns the number of
+    /// jobs created.
+    fn enqueue_due_cron(&self, limit: u32) -> impl Future<Output = Result<u64>> + Send;
+
+    /// Cheap liveness check of the backing store, for readiness probes.
+    fn ping(&self) -> impl Future<Output = Result<()>> + Send;
+}

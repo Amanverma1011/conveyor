@@ -1,0 +1,21 @@
+//! Domain core of the conveyor job queue.
+//!
+//! This crate holds the job model, the validation rules, the retry policy, cron
+//! parsing and the [`JobStore`] port. It performs no IO, so every rule here can be
+//! unit tested without a database. Adapters (Postgres) implement the port; the
+//! runtime and the HTTP API depend only on the port.
+
+mod cron_schedule;
+mod error;
+mod job;
+mod retry;
+mod store;
+
+pub use cron_schedule::{CronSchedule, NewCronSchedule, next_fire_after, normalize_cron_expr};
+pub use error::{CoreError, Result};
+pub use job::{
+    EnqueueOutcome, Job, JobState, Lease, ListFilter, NewJob, QueueStats, limits,
+    validate_queue_name,
+};
+pub use retry::{FailureKind, FailureOutcome, RetryPolicy, decide_failure};
+pub use store::JobStore;

@@ -1,0 +1,116 @@
+# API + maintenance loop. Stateless: any replica can serve any request, and every
+# replica runs the reaper and cron scheduler (they coordinate through row locks).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: conveyor-api
+  labels: { app.kubernetes.io/name: conveyor-api }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: { app.kubernetes.io/name: conveyor-api }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: conveyor-api }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      # Migrations run before the new version serves traffic. Safe with many
+      # replicas: sqlx serialises them with a Postgres advisory lock. Migrations
+      # must be backward compatible (expand/contract) because old pods keep running
+      # during the rollout.
+      initContainers:
+        - name: migrate
+          image: conveyor
+          args: ["migrate"]
+          envFrom:
+            - configMapRef: { name: conveyor-config }
+            - secretRef: { name: conveyor-secrets }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+      containers:
+        - name: api
+          image: conveyor
+          args: ["serve"]
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - configMapRef: { name: conveyor-config }
+            - secretRef: { name: conveyor-secrets }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          # Liveness never touches the database: a Postgres blip must not make
+          # Kubernetes restart every API pod at once.
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+          lifecycle:
+            # Give the Service time to remove this pod from its endpoints before
+            # the process stops accepting connections.
+            preStop:
+              sleep: { seconds: 5 }
+      terminationGracePeriodSeconds: 20
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app.kubernetes.io/name: conveyor-api }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: conveyor-api
+spec:
+  selector: { app.kubernetes.io/name: conveyor-api }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: conveyor-api
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: conveyor-api }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: conveyor-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: conveyor-api }

@@ -1,0 +1,65 @@
+# Deployment
+
+## Local Kubernetes (kind)
+
+Needs Docker, [kind](https://kind.sigs.k8s.io) and kubectl.
+
+```bash
+kind create cluster --name conveyor
+# KEDA, for queue-depth autoscaling of workers
+kubectl apply --server-side -f https://github.com/kedacore/keda/releases/latest/download/keda.yaml
+
+docker build -t conveyor:dev .
+kind load docker-image conveyor:dev --name conveyor
+kubectl apply -k deploy/k8s/overlays/local
+kubectl -n conveyor rollout status deploy/conveyor-api
+
+kubectl -n conveyor port-forward svc/conveyor-api 8080:80
+```
+
+(`make kind-up deploy-local` does the same.)
+
+### Watch it autoscale
+
+```bash
+# 2,000 jobs that each take 200 ms: about 10 workers worth at 200 per worker
+for i in $(seq 1 2000); do
+  curl -s -X POST localhost:8080/v1/jobs -H 'authorization: Bearer local-dev-token' \
+    -H 'content-type: application/json' \
+    -d '{"queue":"default","kind":"demo.sleep","payload":{"ms":200}}' > /dev/null
+done
+kubectl -n conveyor get hpa,pods -w
+```
+
+KEDA targets 200 ready jobs per worker, so a backlog grows the worker deployment
+within one or two polling intervals (10 s), and it shrinks again after the
+2-minute cooldown.
+
+### Watch it survive a crash
+
+```bash
+kubectl -n conveyor delete pod -l app.kubernetes.io/name=conveyor-worker --grace-period=0 --force
+```
+
+Jobs those pods were running stay `running` until their lease expires
+(`timeout_secs`), then the reaper retries them on the remaining pods. Nothing is lost;
+`GET /v1/queues/default/stats` shows the count settle.
+
+## Production checklist
+
+| Item | How |
+|---|---|
+| Postgres | Managed (RDS, Cloud SQL, Azure Flexible Server, Neon) with backups and a standby. Point `DATABASE_URL` at the primary; claims need writes |
+| Connection budget | `CONVEYOR_DB_MAX_CONNECTIONS` × (API replicas + worker replicas) must fit `max_connections`. Above ~200 total, put PgBouncer (transaction mode) in front. LISTEN needs a session connection, so give workers a direct connection or a session-mode pool |
+| Secrets | `conveyor-secrets` (DATABASE_URL, CONVEYOR_API_TOKEN) from External Secrets / Sealed Secrets / CSI driver, never committed |
+| Image | Pin a version tag from GHCR (`release.yml` publishes on `v*` tags, with SBOM and provenance) |
+| Ingress | TLS-terminating Ingress or Gateway in front of `svc/conveyor-api`; the API speaks plain HTTP inside the cluster |
+| Metrics | Scrape annotations are on the pods. Alert on `conveyor_queue_lag_seconds > 60`, rising `conveyor_queue_dead`, `rate(conveyor_jobs_total{outcome="lease_lost"}) > 0` |
+| Retention | `CONVEYOR_RETENTION_HOURS` (default 7 days) bounds table size |
+| Migrations | Expand/contract only (old and new pods overlap during rollout). See DECISIONS ADR-012 |
+| Graceful shutdown | Keep `CONVEYOR_SHUTDOWN_GRACE_SECS` below `terminationGracePeriodSeconds` |
+
+## Configuration
+
+All settings are flags with environment-variable equivalents; see
+[USAGE.md](USAGE.md#configuration).

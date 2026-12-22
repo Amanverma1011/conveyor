@@ -1,0 +1,236 @@
+# Design decisions
+
+Each entry gives the decision, the alternatives considered, and the reasoning,
+backed by measurements where there are any. Measurements come from `conveyor bench`
+on a 12-core laptop running Postgres 18 locally (see the README).
+
+---
+
+## ADR-001: At-least-once delivery with fencing, not exactly-once {#adr-001}
+
+**Decision.** A job may run more than once; handlers must be idempotent. Lease
+tokens guarantee that only the current owner can record a result.
+
+**Why.** A worker sends an email, then crashes before writing "succeeded". From the
+database's point of view that is indistinguishable from crashing before sending.
+The only safe choice is to run it again, so exactly-once execution of external side
+effects is not achievable by the queue alone. What *is* achievable:
+
+- **No duplicate execution without a failure.** `SKIP LOCKED` plus an atomic
+  claim-and-lease means two healthy workers never get the same attempt. Measured:
+  0 duplicates across every benchmark and the 1,000-job, 4-worker integration test.
+- **No stale write.** A worker whose lease expired cannot complete or fail the job
+  (fencing token). Without fencing, a paused worker could mark a job succeeded while
+  its replacement is still running it, or overwrite the replacement's error.
+
+For effects inside the same Postgres, a handler can get exactly-once by doing its
+write in a transaction keyed by the job id (an idempotency table). Documented in
+USAGE.
+
+---
+
+## ADR-002: Postgres as the queue, not Redis, RabbitMQ or Kafka
+
+| Option | For | Against |
+|---|---|---|
+| **Postgres (chosen)** | Enqueue in the same transaction as the business write (no dual write); one system to run, back up and monitor; SQL for inspection | Commit rate caps throughput; table churn needs vacuum tuning |
+| Redis (Sidekiq, BullMQ) | Very fast | Separate store; durability depends on AOF settings; dual-write problem |
+| RabbitMQ / SQS | Mature delivery semantics | Separate system; delayed jobs and cron are bolted on; dual write |
+| Kafka | Huge throughput, replay | Per-job retry/delay/priority is awkward; a lot to operate for a job queue |
+
+Most product teams' job volume is in the hundreds to low thousands per second, far
+below the ~12,700 jobs/s one laptop Postgres sustains here. Below that point, removing
+an entire system (and the bugs between two systems) is worth more than headroom.
+Above it, see ADR-007.
+
+---
+
+## ADR-003: Claim with `FOR UPDATE SKIP LOCKED`, in batches, from one loop per worker
+
+**Alternatives.**
+
+- *Plain `FOR UPDATE`*: concurrent claimers queue behind each other's row locks;
+  throughput collapses to one claimer at a time.
+- *Advisory locks* (`pg_try_advisory_lock(id)`): works, but locks live outside the
+  row and must be released explicitly. Leaks under connection-pool reuse are a
+  classic bug.
+- *Optimistic `UPDATE … WHERE state='available'` and retry on conflict*: high
+  contention on the head of the queue; most attempts fail under load.
+
+`SKIP LOCKED` lets each claimer take the next rows nobody else has locked, so N
+claimers proceed in parallel. The claim is one statement (CTE + `UPDATE … RETURNING`),
+so the "pick" and the "lease" are atomic.
+
+**Batching.** Each worker runs one claim loop that takes up to `free slots` jobs per
+query instead of one query per slot. With 4 workers × 32 slots that is about 4
+claim queries per round instead of 128. The batch is bounded by free slots, which is
+the backpressure: a worker never leases more than it can start.
+
+---
+
+## ADR-004: Leases with heartbeats, not a transaction held open while the job runs
+
+Holding the row lock for the job's lifetime (`BEGIN; claim; run handler; COMMIT`) is
+simple and auto-releases on crash, but:
+
+- It pins **one database connection per running job**. 20 workers × 32 slots = 640
+  connections; Postgres degrades well before that.
+- Long transactions hold back the vacuum horizon. On a high-churn table this causes
+  bloat for every other query.
+- Job length is capped by `idle_in_transaction_session_timeout` / statement timeouts.
+
+A lease is a column (`lease_expires_at`) plus a token. The connection is used only
+for the claim, a heartbeat every `timeout/3`, and the final update. Crash detection
+costs up to `timeout_secs` of delay, which is the trade-off, and it is per job and
+configurable.
+
+---
+
+## ADR-005: The database is the only clock
+
+Lease expiry, retry times (`run_at = now() + backoff`) and readiness (`run_at <= now()`)
+are all computed with Postgres `now()`. The application computes only a
+*duration* (the backoff) and sends it as seconds.
+
+If app servers computed timestamps, a pod whose clock runs 30 s fast would schedule
+retries early and make other workers' leases look expired. NTP drift of seconds
+across a fleet is normal; with one clock it does not matter.
+
+---
+
+## ADR-006: Leaderless maintenance
+
+The reaper, cron scheduler and purge run in **every** API replica. Each step locks
+the rows it processes with `FOR UPDATE SKIP LOCKED`, so replicas split the work and
+never double-process a row.
+
+The alternative, electing a leader (advisory lock, Kubernetes Lease object), adds a
+failure mode: when the leader dies, maintenance stops until re-election, and
+split-brain bugs are possible. With leaderless maintenance, losing a replica just
+means one fewer participant. Verified by the cron test: 8 concurrent schedulers, one
+due tick, exactly one job.
+
+---
+
+## ADR-007: Throughput limits and the scaling path {#adr-007}
+
+Measured drain throughput for no-op jobs:
+
+| Workers (× 32 concurrency) | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| jobs/s | 5,400 | 8,000 | 8,300–12,700 | 9,000–11,600 |
+
+Throughput flattens after about 4 workers. Each job costs one claim (amortized over a
+batch) plus one `UPDATE` to complete, and each `UPDATE` is its own commit with a WAL
+flush. The ceiling is the database's commit rate, not the workers. Slow-statement
+logs during the 8-worker runs show commits occasionally stalling for about 1 s on the
+laptop disk.
+
+For real jobs that take milliseconds to seconds, workers are the bottleneck long
+before Postgres, so adding workers scales nearly linearly. For no-op-sized jobs at
+higher rates, the next steps in order of effort are:
+
+1. **Batch completions.** Collect finished leases for about 5 ms and complete them in
+   one `UPDATE … FROM unnest(ids, tokens)`. Cuts commits per job from ~1 to ~1/batch.
+2. **`SET LOCAL synchronous_commit = off`** for completion statements only. Losing the
+   last few milliseconds of completions on a Postgres crash means those jobs run
+   again, which at-least-once already allows. Enqueue stays synchronous.
+3. **Move finished jobs out of the hot table** (insert into `jobs_history`, delete
+   from `jobs`), or partition `jobs` by state. The claim index already ignores
+   finished rows; this removes vacuum pressure too.
+4. **Shard queues across databases.** Queues are independent, so `queue → database`
+   is a clean partition key.
+
+Past roughly 50k jobs/s sustained, a log-based broker is the right tool.
+
+---
+
+## ADR-008: Autoscale workers on queue depth (KEDA), the API on CPU (HPA)
+
+Workers mostly wait on I/O (HTTP calls, SMTP). A worker with 32 jobs waiting on a slow
+partner API uses almost no CPU, so a CPU-based HPA would not add workers while the
+backlog grows. KEDA's PostgreSQL scaler runs
+`SELECT count(*) … WHERE state='available' AND run_at <= now()` (served by the claim
+index) and targets 200 ready jobs per replica. It scales up 100% every 15 s and down
+at most 25% per minute after a 2-minute window, so bursts get capacity fast and
+brief lulls do not cause thrashing.
+
+The API is request/response and CPU-bound on JSON and TLS, so CPU is the right signal
+there.
+
+---
+
+## ADR-009: LISTEN/NOTIFY for wakeups, polling as the fallback
+
+Pure polling forces a choice between latency (poll often, burn queries) and load
+(poll rarely, jobs wait). NOTIFY gives push latency at no idle cost:
+
+| Mode | Idle queries per worker | Pickup latency |
+|---|---|---|
+| Poll every 1 s | 1/s | ~500 ms average |
+| **NOTIFY + 1 s poll fallback** | 1/s | **p50 0.9 ms, p99 2.1 ms** (measured) |
+
+NOTIFY is not durable: messages sent while the listener is reconnecting are lost.
+That is fine because it is only a hint. The poll still runs, and the listener wakes
+the worker once after every reconnect. NOTIFY is also transactional, so it never
+announces a job that rolled back.
+
+---
+
+## ADR-010: Exponential backoff with equal jitter
+
+Without jitter, 1,000 jobs that failed together during an outage retry together:
+a thundering herd on the recovering service. Full jitter (`rand(0, d)`) spreads them
+best but can retry immediately. Equal jitter (`d/2 + rand(0, d/2)`) spreads them over
+half the window and guarantees a minimum wait. Defaults: base 2 s, cap 1 h. The
+policy is a pure function with the random number injected, so it is unit-tested
+exactly.
+
+---
+
+## ADR-011: Rust, and generics over `dyn` for the store
+
+**Rust.** A job queue is long-running infrastructure: predictable memory (no GC
+pauses that would look like dead workers and trigger lease expiry), cheap
+concurrency (thousands of in-flight jobs as Tokio tasks), and a type system that
+makes invalid states hard to write (`JobState` is an enum, `Lease` is required to
+complete a job).
+
+**Generics.** `Worker<S: JobStore>` and `router::<S>` are monomorphized: no vtable,
+no boxing of every future. The trait uses `impl Future + Send` return types (native
+async in traits). Handlers, by contrast, *are* boxed (`Arc<dyn Fn>`), because the
+registry stores different closures in one map, and one allocation per job is
+negligible next to a database round trip.
+
+---
+
+## ADR-012: Migrations in an init container, guarded by an advisory lock
+
+Every API pod runs `conveyor migrate` before starting. sqlx takes a Postgres advisory
+lock, so with 5 pods rolling out, one migrates and the others wait and then find
+nothing to do. No separate Job to order or clean up.
+
+The cost is discipline: during a rolling deploy old and new pods run together, so
+every migration must be backward compatible (expand, deploy, then contract in a
+later release). Destructive changes are never made in the same release that stops
+using a column.
+
+---
+
+## ADR-013: One table with partial indexes, not a table per state
+
+Separate tables (`ready_jobs`, `running_jobs`, …) make each query small but turn
+every transition into a delete + insert across tables. A single table with partial
+indexes gets the same effect for reads (the claim index contains only available
+rows), and each transition is a single-row `UPDATE`. The state machine is enforced
+with a `CHECK` constraint that ties `running` to having a lease.
+
+---
+
+## ADR-014: Keyset pagination for listings
+
+`OFFSET 10000` makes Postgres read and discard 10,000 rows. The list endpoint
+returns `next_before` (the last id) and the next page queries
+`(created_at, id) < (cursor's created_at, id)` on the `(created_at desc, id desc)`
+index, so every page costs the same regardless of depth, and rows inserted
+meanwhile do not shift pages.

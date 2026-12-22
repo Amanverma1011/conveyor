@@ -1,0 +1,20 @@
+# Local cluster (kind): adds a throwaway Postgres and a generated Secret, and uses
+# the locally built image. Production overlays point DATABASE_URL at a managed
+# Postgres (RDS, Cloud SQL, Neon) and create the Secret from a secret manager.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: conveyor
+resources:
+  - ../../base
+  - postgres.yaml
+secretGenerator:
+  - name: conveyor-secrets
+    options:
+      disableNameSuffixHash: true
+    literals:
+      - DATABASE_URL=postgres://conveyor:conveyor@postgres:5432/conveyor
+      - CONVEYOR_API_TOKEN=local-dev-token
+images:
+  - name: ghcr.io/amanverma1011/conveyor
+    newName: conveyor
+    newTag: dev

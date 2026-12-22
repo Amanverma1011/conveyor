@@ -1,0 +1,249 @@
+# Architecture
+
+## Components
+
+```mermaid
+flowchart TB
+    subgraph Clients
+        APP[Application services]
+        OPS[On-call / admin]
+    end
+
+    subgraph API["conveyor-api pods (2–10, HPA on CPU)"]
+        R[Axum router<br/>auth, limits, request ids]
+        M[Maintenance loop<br/>reaper · cron · purge · gauges]
+    end
+
+    subgraph WRK["conveyor-worker pods (1–20, KEDA on queue depth)"]
+        CL[Claim loop]
+        H1[Handler task]
+        H2[Handler task]
+        HB[Heartbeats]
+    end
+
+    PG[(PostgreSQL<br/>jobs · cron_schedules)]
+    PROM[Prometheus]
+    KEDA[KEDA]
+
+    APP -->|POST /v1/jobs| R
+    OPS -->|stats, cancel, retry, schedules| R
+    R --> PG
+    M --> PG
+    CL -->|claim| PG
+    PG -.->|NOTIFY conveyor_jobs| CL
+    CL --> H1 & H2
+    HB -->|extend lease| PG
+    H1 & H2 -->|complete / fail| PG
+    KEDA -->|SELECT count ready| PG
+    KEDA -->|scale replicas| WRK
+    PROM -->|/metrics| API & WRK
+```
+
+Everything except Postgres is stateless. Any API pod can serve any request; any
+worker pod can run any job of its queue; losing any pod loses no data.
+
+## Code structure (ports and adapters)
+
+```mermaid
+flowchart LR
+    CORE["conveyor-core<br/>Job, NewJob, RetryPolicy,<br/>CronSchedule, JobStore trait"]
+    PGA["conveyor-postgres<br/>PgJobStore (SQL)"]
+    RT["conveyor-runtime<br/>Worker, maintenance"]
+    API["conveyor-api<br/>Axum router"]
+    CLI["conveyor (bin)<br/>config, wiring, bench"]
+    PGA --> CORE
+    RT --> CORE
+    API --> CORE
+    CLI --> PGA & RT & API
+```
+
+Rules the layout enforces:
+
+- `core` has no IO and no async runtime. Validation, the retry decision and cron
+  math are pure functions with unit tests.
+- `runtime` and `api` are generic over `S: JobStore` and never import `sqlx`.
+- SQL lives only in `conveyor-postgres`. Row structs (`JobRow`) are converted to
+  domain types at the boundary, so a schema change never leaks into the domain.
+- The API has its own DTOs (`JobView`), so internal fields such as the lease token
+  cannot be serialized by accident.
+
+## Job lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> available: enqueue
+    available --> running: claim (attempt += 1, new lease token)
+    available --> cancelled: cancel
+    running --> succeeded: complete (token matches)
+    running --> available: fail retryable / lease expired<br/>run_at = now() + backoff
+    running --> dead: fail permanent / attempts exhausted
+    dead --> available: requeue (attempt = 0)
+    succeeded --> [*]: purged after retention
+    dead --> [*]: purged after retention
+    cancelled --> [*]: purged after retention
+```
+
+A job scheduled for later is `available` with `run_at` in the future. There is no
+separate `scheduled` state, so "is this claimable" is one predicate
+(`state = 'available' and run_at <= now()`) served by one partial index.
+
+## Key flows
+
+### Enqueue (idempotent)
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as API
+    participant P as Postgres
+    C->>A: POST /v1/jobs (Idempotency-Key: k)
+    A->>A: validate (core::NewJob::validate)
+    A->>P: BEGIN; INSERT … ON CONFLICT (queue, idempotency_key) DO NOTHING RETURNING *
+    alt inserted
+        A->>P: pg_notify('conveyor_jobs', queue); COMMIT
+        A-->>C: 201 Created + Location
+    else key exists
+        A->>P: SELECT the existing job; COMMIT
+        A-->>C: 200 OK + Idempotent-Replayed: true (same job)
+    end
+```
+
+When two requests with the same key race, the second `INSERT` waits on the unique
+index for the first transaction, then does nothing; its follow-up `SELECT` sees the
+committed winner. The test `concurrent_enqueues_with_one_idempotency_key_create_one_job`
+fires 20 at once and checks that exactly one is created.
+
+### Claim, heartbeat, complete
+
+```mermaid
+sequenceDiagram
+    participant W as Worker claim loop
+    participant T as Handler task
+    participant P as Postgres
+    W->>P: WITH next AS (SELECT id … ORDER BY priority DESC, run_at, id<br/>LIMIT free_slots FOR UPDATE SKIP LOCKED)<br/>UPDATE … SET state='running', lease_token=gen_random_uuid(),<br/>lease_expires_at=now()+timeout RETURNING *
+    P-->>W: jobs (each with its lease token)
+    W->>T: spawn handler(job)
+    loop every timeout/3
+        T->>P: UPDATE … SET lease_expires_at = now()+timeout<br/>WHERE id=$1 AND lease_token=$2 AND state='running'
+    end
+    T->>P: UPDATE … SET state='succeeded'<br/>WHERE id=$1 AND lease_token=$2 AND state='running'
+    Note over T,P: 0 rows updated → LeaseLost: another worker owns the job; drop the result
+```
+
+- **Backpressure.** The loop claims at most `concurrency - in_flight` jobs, so a
+  worker never holds more leases than it can run.
+- **Wakeups.** An idle worker waits on NOTIFY or a 1 s poll, whichever comes first.
+  NOTIFY is transactional (sent only on commit), so a worker is never woken for a
+  rolled-back job. Measured pickup p99 is 2.1 ms.
+- **Isolation.** Each handler runs in its own Tokio task: a panic becomes a
+  retryable failure instead of killing the worker, and a timeout aborts the task.
+
+### Crash recovery and fencing
+
+```mermaid
+sequenceDiagram
+    participant A as Worker A
+    participant P as Postgres
+    participant R as Reaper (any API pod)
+    participant B as Worker B
+    A->>P: claim → token tA
+    Note over A: process paused (GC, network partition, node freeze)
+    R->>P: SELECT … WHERE state='running' AND lease_expires_at < now()<br/>FOR UPDATE SKIP LOCKED
+    R->>P: UPDATE … state='available', lease_token=NULL, run_at=now()+backoff
+    B->>P: claim → token tB (attempt 2)
+    A->>P: complete(tA) → 0 rows → LeaseLost, result discarded
+    B->>P: complete(tB) → succeeded
+```
+
+The lease token is a fencing token. Without it, worker A waking up late would mark
+the job succeeded (or failed) while B is still running it. The test
+`expired_lease_is_reaped_and_the_stale_worker_is_fenced` plays exactly this script.
+
+### Cron
+
+Every API pod's maintenance loop runs `enqueue_due_cron` each second:
+
+1. `SELECT … FROM cron_schedules WHERE enabled AND next_run_at <= now() FOR UPDATE SKIP LOCKED`.
+   One replica locks a due schedule; the others skip it.
+2. Insert the job with idempotency key `cron:{name}:{tick_epoch}`: a second guard if
+   a tick is ever processed twice.
+3. Advance `next_run_at` to the next fire time after `max(tick, now)`, so after an
+   outage a schedule fires once, not once per missed tick.
+
+The test `cron_tick_fires_exactly_once_across_concurrent_schedulers` runs eight
+schedulers at once against one due schedule.
+
+## Data model
+
+```sql
+jobs (
+  id uuid pk, queue text, kind text, payload jsonb,
+  state text check in (available, running, succeeded, dead, cancelled),
+  priority smallint, attempt int, max_attempts int,
+  run_at timestamptz, timeout_secs int, idempotency_key text,
+  lease_token uuid, lease_expires_at timestamptz, locked_by text,
+  last_error text, created_at, started_at, finished_at,
+  check ((state = 'running') = (lease_token is not null and lease_expires_at is not null))
+)
+```
+
+| Index | Serves | Why partial |
+|---|---|---|
+| `jobs_claim_idx (queue, priority desc, run_at, id) WHERE state='available'` | claim, KEDA query, stats | Finished rows (the vast majority) are not in it, so claims stay fast as history grows |
+| `jobs_lease_idx (lease_expires_at) WHERE state='running'` | reaper | Only running jobs, typically a few hundred |
+| `jobs_idempotency_idx UNIQUE (queue, idempotency_key) WHERE key IS NOT NULL` | idempotent enqueue | Jobs without a key cost nothing |
+| `jobs_finished_idx (finished_at) WHERE state IN (finished states)` | purge | |
+| `jobs_created_idx (created_at desc, id desc)` | admin listing, keyset pagination | |
+
+The check constraint makes an invalid state ("running without a lease") impossible
+to write, whatever bug a future change introduces.
+
+Autovacuum on `jobs` runs at 2% dead tuples instead of 20%: every job is updated 2–3
+times, so the table churns much faster than a typical OLTP table.
+
+## Kubernetes topology
+
+| Object | Purpose |
+|---|---|
+| `Deployment conveyor-api` (2+ replicas) | API + maintenance. `initContainer` runs `conveyor migrate` (advisory-locked). Rolling update with `maxUnavailable: 0`, `preStop` sleep so endpoints drain first |
+| `HPA conveyor-api` | CPU 70%, 2–10 replicas |
+| `Deployment conveyor-worker` | `terminationGracePeriodSeconds: 35` > drain grace (25 s) |
+| `ScaledObject conveyor-worker` (KEDA) | Replicas = ready jobs / 200, 1–20; scale up fast, down slowly |
+| `PodDisruptionBudget` ×2 | Node drains never take all API pods or more than 25% of workers |
+| Namespace `pod-security: restricted` | Non-root, no privilege escalation, read-only root FS, all capabilities dropped |
+
+Probes: liveness (`/healthz`) never touches the database, so a Postgres blip does
+not restart every pod at once; readiness (`/readyz`) does, so a pod that cannot reach
+Postgres stops receiving traffic.
+
+## Failure modes
+
+| Failure | What happens |
+|---|---|
+| Worker process crashes mid-job | Lease expires after `timeout_secs`; reaper sets the job back to `available` with backoff; another worker runs it (attempt + 1) |
+| Worker pauses past its lease, then resumes | Its heartbeat/complete returns `LeaseLost`; it drops its result. The new owner's result stands |
+| Handler panics | Caught as a task `JoinError`; recorded as a retryable failure |
+| Handler hangs | Aborted at `timeout_secs`; retryable failure |
+| Pod gets SIGTERM (deploy, scale-down) | Stops claiming, drains in-flight jobs for 25 s, exits. Jobs still running are retried after lease expiry |
+| Postgres unreachable | Claim loop backs off (100 ms → 5 s); API returns 503 `unavailable`; readiness fails; liveness stays green |
+| NOTIFY connection drops | Listener reconnects with backoff and wakes workers once; poll interval is the fallback |
+| An API pod dies | Others keep serving and keep running maintenance; no leader to re-elect |
+| Duplicate enqueue (client retry) | Same idempotency key → same job, `200` instead of `201` |
+
+## Observability
+
+Metrics (Prometheus, `/metrics` on API `:8080` and workers `:9090`):
+
+| Metric | Type | Use |
+|---|---|---|
+| `conveyor_jobs_total{queue,kind,outcome}` | counter | success / retried / dead / lease_lost rates |
+| `conveyor_job_duration_seconds{queue,kind}` | histogram | handler latency |
+| `conveyor_job_wait_seconds{queue}` | histogram | time from `run_at` to start: the user-visible delay |
+| `conveyor_worker_in_flight{queue}` | gauge | saturation per pod |
+| `conveyor_queue_ready / scheduled / running / dead{queue}` | gauge | backlog |
+| `conveyor_queue_lag_seconds{queue}` | gauge | age of the oldest ready job: the alerting metric |
+| `conveyor_reaped_total`, `conveyor_cron_fired_total`, `conveyor_purged_total` | counter | maintenance health |
+
+Logs are structured (JSON in Kubernetes) with job id, kind and attempt. Every HTTP
+request carries an `x-request-id` (generated if absent, echoed back). Statements
+slower than 500 ms are logged by sqlx.

@@ -1,0 +1,16 @@
+# Non-secret settings. DATABASE_URL and CONVEYOR_API_TOKEN come from the
+# `conveyor-secrets` Secret, which is created per environment (see overlays/local
+# and docs/DEPLOY.md), never committed.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: conveyor-config
+data:
+  CONVEYOR_LOG_FORMAT: json
+  RUST_LOG: info,sqlx=warn
+  CONVEYOR_OBSERVE_QUEUES: default
+  CONVEYOR_RETENTION_HOURS: "168"
+  CONVEYOR_QUEUE: default
+  CONVEYOR_CONCURRENCY: "32"
+  # Below the worker pod's terminationGracePeriodSeconds (35).
+  CONVEYOR_SHUTDOWN_GRACE_SECS: "25"

@@ -1,0 +1,116 @@
+//! `conveyor` binary: one image, one subcommand per role.
+//!
+//! * `migrate` applies schema migrations (a Kubernetes Job runs this before rollout)
+//! * `serve`   runs the HTTP API and the maintenance loop
+//! * `work`    runs a worker for one queue
+//! * `bench`   measures throughput and pickup latency against a real database
+
+mod bench;
+mod config;
+mod demo;
+mod shutdown;
+mod telemetry;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use clap::Parser;
+use conveyor_api::AppState;
+use conveyor_postgres::{PgJobStore, PoolConfig};
+use conveyor_runtime::{MaintenanceConfig, Worker, WorkerConfig, run_maintenance};
+
+use crate::config::{Cli, Command, ServeArgs, WorkArgs};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    telemetry::init_tracing(cli.log_format);
+
+    let pool_config = PoolConfig {
+        max_connections: cli.db_max_connections,
+        ..PoolConfig::new(&cli.database_url)
+    };
+    let pool = conveyor_postgres::connect(&pool_config)
+        .await
+        .context("connecting to Postgres")?;
+
+    match cli.command {
+        Command::Migrate => {
+            conveyor_postgres::migrate(&pool)
+                .await
+                .context("running migrations")?;
+            tracing::info!("migrations applied");
+            Ok(())
+        }
+        Command::Serve(args) => serve(pool, args).await,
+        Command::Work(args) => work(pool, args).await,
+        Command::Bench(args) => bench::run(pool, args).await,
+    }
+}
+
+async fn serve(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
+    if args.migrate {
+        conveyor_postgres::migrate(&pool)
+            .await
+            .context("running migrations")?;
+    }
+    let metrics = telemetry::install_metrics()?;
+    let store = Arc::new(PgJobStore::new(pool));
+    let shutdown = shutdown::token();
+
+    let maintenance = MaintenanceConfig {
+        retention: Duration::from_secs(args.retention_hours * 3600),
+        observe_queues: args.observe_queues.clone(),
+        ..MaintenanceConfig::default()
+    };
+    let maintenance_task = tokio::spawn(run_maintenance(
+        Arc::clone(&store),
+        maintenance,
+        shutdown.clone(),
+    ));
+
+    if args.api_token.is_none() {
+        tracing::warn!("CONVEYOR_API_TOKEN is not set: the API accepts unauthenticated requests");
+    }
+    let state = AppState {
+        store,
+        api_token: args.api_token.map(Into::into),
+        render_metrics: Some(Arc::new(move || metrics.render())),
+    };
+    let listener = tokio::net::TcpListener::bind(&args.bind)
+        .await
+        .with_context(|| format!("binding {}", args.bind))?;
+    tracing::info!(addr = %args.bind, "API listening");
+    axum::serve(listener, conveyor_api::router(state))
+        .with_graceful_shutdown(shutdown.clone().cancelled_owned())
+        .await?;
+    maintenance_task.await?;
+    Ok(())
+}
+
+async fn work(pool: sqlx::PgPool, args: WorkArgs) -> anyhow::Result<()> {
+    let metrics = telemetry::install_metrics()?;
+    let shutdown = shutdown::token();
+    let store = Arc::new(PgJobStore::new(pool.clone()));
+
+    let config = WorkerConfig {
+        concurrency: args.concurrency,
+        claim_batch: args.claim_batch,
+        shutdown_grace: Duration::from_secs(args.shutdown_grace_secs),
+        ..WorkerConfig::new(&args.queue, args.worker_id())
+    };
+    let worker = Worker::new(store, demo::handlers(), config);
+    let listener =
+        conveyor_postgres::spawn_wakeup_listener(pool, args.queue.clone(), worker.wake_handle());
+    let ops = tokio::spawn(telemetry::serve_ops(
+        args.metrics_bind.clone(),
+        metrics,
+        shutdown.clone(),
+    ));
+
+    worker.run(shutdown).await;
+    listener.abort();
+    ops.await??;
+    Ok(())
+}

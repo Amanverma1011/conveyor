@@ -1,0 +1,42 @@
+# Local stack: Postgres, the API (which also migrates on start) and two workers.
+#   docker compose up --build
+#   curl -X POST localhost:8080/v1/jobs -H 'authorization: Bearer dev-token' \
+#        -H 'content-type: application/json' \
+#        -d '{"queue":"default","kind":"demo.sleep","payload":{"ms":200}}'
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: conveyor
+      POSTGRES_PASSWORD: conveyor
+      POSTGRES_DB: conveyor
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U conveyor"]
+      interval: 2s
+      retries: 30
+    volumes: [pgdata:/var/lib/postgresql]
+
+  api:
+    build: .
+    command: ["serve", "--migrate"]
+    environment: &env
+      DATABASE_URL: postgres://conveyor:conveyor@postgres:5432/conveyor
+      CONVEYOR_API_TOKEN: dev-token
+      RUST_LOG: info
+    ports: ["8080:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  worker:
+    build: .
+    command: ["work", "--queue", "default", "--concurrency", "32"]
+    environment: *env
+    deploy:
+      replicas: 2
+    depends_on:
+      api: { condition: service_started }
+
+volumes:
+  pgdata:

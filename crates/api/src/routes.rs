@@ -1,0 +1,161 @@
+use axum::Json;
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use conveyor_core::{CronSchedule, JobStore, ListFilter, QueueStats};
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::dto::{EnqueueRequest, JobPage, JobView, ListQuery, ScheduleRequest};
+use crate::error::{ApiError, ApiResult};
+
+const DEFAULT_PAGE: u32 = 50;
+
+pub async fn enqueue<S: JobStore>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    body: Result<Json<EnqueueRequest>, JsonRejection>,
+) -> ApiResult<Response> {
+    let Json(request) = body?;
+    let header_key = headers
+        .get("idempotency-key")
+        .map(|v| {
+            v.to_str()
+                .map(str::to_owned)
+                .map_err(|_| ApiError::bad_request("Idempotency-Key must be ASCII"))
+        })
+        .transpose()?;
+    let outcome = state
+        .store
+        .enqueue(request.into_new_job(header_key)?)
+        .await?;
+
+    let replayed = outcome.is_duplicate();
+    let job = JobView::from(outcome.into_job());
+    let location = HeaderValue::from_str(&format!("/v1/jobs/{}", job.id)).ok();
+    let mut response = if replayed {
+        let mut r = (StatusCode::OK, Json(job)).into_response();
+        r.headers_mut()
+            .insert("idempotent-replayed", HeaderValue::from_static("true"));
+        r
+    } else {
+        (StatusCode::CREATED, Json(job)).into_response()
+    };
+    if let Some(location) = location {
+        response.headers_mut().insert(header::LOCATION, location);
+    }
+    Ok(response)
+}
+
+pub async fn get_job<S: JobStore>(
+    State(state): State<AppState<S>>,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> ApiResult<Json<JobView>> {
+    let Path(id) = id?;
+    Ok(Json(state.store.get(id).await?.into()))
+}
+
+pub async fn list_jobs<S: JobStore>(
+    State(state): State<AppState<S>>,
+    query: Result<Query<ListQuery>, QueryRejection>,
+) -> ApiResult<Json<JobPage>> {
+    let Query(query) = query?;
+    let filter = ListFilter {
+        queue: query.queue,
+        state: query.state,
+        before: query.before,
+        limit: query.limit.unwrap_or(DEFAULT_PAGE),
+    };
+    let limit = filter.effective_limit() as usize;
+    let jobs: Vec<JobView> = state
+        .store
+        .list(filter)
+        .await?
+        .into_iter()
+        .map(JobView::from)
+        .collect();
+    let next_before = if jobs.len() == limit {
+        jobs.last().map(|j| j.id)
+    } else {
+        None
+    };
+    Ok(Json(JobPage { jobs, next_before }))
+}
+
+pub async fn cancel_job<S: JobStore>(
+    State(state): State<AppState<S>>,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> ApiResult<Json<JobView>> {
+    let Path(id) = id?;
+    Ok(Json(state.store.cancel(id).await?.into()))
+}
+
+pub async fn retry_job<S: JobStore>(
+    State(state): State<AppState<S>>,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> ApiResult<Json<JobView>> {
+    let Path(id) = id?;
+    Ok(Json(state.store.requeue_dead(id).await?.into()))
+}
+
+pub async fn queue_stats<S: JobStore>(
+    State(state): State<AppState<S>>,
+    queue: Result<Path<String>, PathRejection>,
+) -> ApiResult<Json<QueueStats>> {
+    let Path(queue) = queue?;
+    Ok(Json(state.store.stats(&queue).await?))
+}
+
+pub async fn list_schedules<S: JobStore>(
+    State(state): State<AppState<S>>,
+) -> ApiResult<Json<Vec<CronSchedule>>> {
+    Ok(Json(state.store.list_schedules().await?))
+}
+
+pub async fn put_schedule<S: JobStore>(
+    State(state): State<AppState<S>>,
+    name: Result<Path<String>, PathRejection>,
+    body: Result<Json<ScheduleRequest>, JsonRejection>,
+) -> ApiResult<Json<CronSchedule>> {
+    let Path(name) = name?;
+    let Json(request) = body?;
+    Ok(Json(
+        state
+            .store
+            .upsert_schedule(request.into_schedule(name))
+            .await?,
+    ))
+}
+
+pub async fn delete_schedule<S: JobStore>(
+    State(state): State<AppState<S>>,
+    name: Result<Path<String>, PathRejection>,
+) -> ApiResult<StatusCode> {
+    let Path(name) = name?;
+    state.store.delete_schedule(&name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Liveness: the process is up. Never touches the database, so a database outage
+/// does not make Kubernetes restart every pod at once.
+pub async fn healthz() -> &'static str {
+    "ok"
+}
+
+/// Readiness: this pod can serve traffic, which needs the database.
+pub async fn readyz<S: JobStore>(State(state): State<AppState<S>>) -> ApiResult<&'static str> {
+    state.store.ping().await?;
+    Ok("ready")
+}
+
+pub async fn metrics<S: JobStore>(State(state): State<AppState<S>>) -> Response {
+    match &state.render_metrics {
+        Some(render) => (
+            [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+            render(),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}

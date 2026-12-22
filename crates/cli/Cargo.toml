@@ -1,0 +1,33 @@
+[package]
+name = "conveyor"
+description = "conveyor: a durable job queue on PostgreSQL. API server, worker and benchmark in one binary."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "conveyor"
+path = "src/main.rs"
+
+[dependencies]
+conveyor-core.workspace = true
+conveyor-postgres.workspace = true
+conveyor-runtime.workspace = true
+conveyor-api.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+metrics-exporter-prometheus.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

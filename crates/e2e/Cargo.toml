@@ -1,0 +1,25 @@
+[package]
+name = "conveyor-e2e"
+description = "Integration tests: the whole stack against a real PostgreSQL."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dev-dependencies]
+conveyor-core.workspace = true
+conveyor-postgres.workspace = true
+conveyor-runtime.workspace = true
+conveyor-api.workspace = true
+axum.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tower.workspace = true
+uuid.workspace = true
+http-body-util = "0.1"
+
+[lints]
+workspace = true

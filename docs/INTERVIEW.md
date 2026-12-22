@@ -1,0 +1,139 @@
+# Explaining conveyor in an interview
+
+## The 60-second pitch
+
+> "I built a durable background-job queue in Rust that uses only Postgres for
+> coordination, no Redis or Kafka. Services enqueue work over HTTP, or in the same
+> database transaction as their business write, which removes the dual-write problem.
+> Workers claim jobs with `SELECT FOR UPDATE SKIP LOCKED`, hold a lease with a fencing
+> token, and heartbeat it. If a worker crashes, the lease expires and the job is
+> retried elsewhere, and a stale worker that wakes up late can't overwrite the
+> result. It runs on Kubernetes with workers autoscaled by KEDA on queue depth. On my
+> laptop it drains about 12,700 jobs a second with 2 ms p99 pickup latency, and the
+> benchmark verifies zero duplicate executions."
+
+Then stop and let them pick a thread.
+
+## Draw this on the whiteboard
+
+```
+ client ──POST /v1/jobs──► API pods ──INSERT + NOTIFY──► Postgres ◄── KEDA counts ready jobs
+                              │ reaper, cron (every pod, SKIP LOCKED)    │      └─► scales workers
+                                                                       ▼
+                                worker pods: claim (SKIP LOCKED, lease token)
+                                             → run handler → heartbeat → complete(token)
+```
+
+Then the state machine: `available → running → succeeded | available (retry) | dead`.
+
+## Deep dives you should be able to do
+
+### 1. How do two workers not grab the same job?
+The claim is one statement: a CTE selects the next N available ids `ORDER BY
+priority DESC, run_at, id LIMIT N FOR UPDATE SKIP LOCKED`, and the `UPDATE` sets them
+to running with a fresh `gen_random_uuid()` lease token. `FOR UPDATE` locks the rows;
+`SKIP LOCKED` makes other claimers skip locked rows instead of waiting, so 16
+claimers get 16 disjoint batches in parallel. Plain `FOR UPDATE` would serialize them.
+*Proof:* test `concurrent_claimers_never_get_the_same_job` (16 claimers, 2,000 jobs).
+
+### 2. What happens if a worker dies mid-job?
+Its lease (`lease_expires_at`) stops being extended. The reaper, running in every API
+pod, finds running jobs with expired leases (`FOR UPDATE SKIP LOCKED` again), and
+sets them back to available with backoff, or to dead if out of attempts. Worst-case
+detection time is `timeout_secs`; that is the trade-off for not holding a DB
+transaction open per job (ADR-004).
+
+### 3. What is a fencing token and why do you need it?
+Worker A claims a job, then freezes (a long GC pause, a VM migration, a network
+partition) past its lease. The reaper gives the job to B. A wakes up and tries to
+mark it done. Every write includes `WHERE lease_token = $mine AND state = 'running'`;
+A's token was cleared, so it updates 0 rows and gets `LeaseLost`. Without it, A
+could mark a job succeeded while B is still running it. This is the same idea as
+Martin Kleppmann's fencing tokens for distributed locks.
+
+### 4. Is it exactly-once?
+No, it's at-least-once, and nothing that has external side effects can be
+exactly-once: if the worker sends the email and dies before recording it, retrying is
+the only safe choice. What I *do* guarantee: no duplicates without a failure, no
+stale writes (fencing), and idempotent enqueue. Handlers are idempotent, using the
+job id as an idempotency key downstream. That's the same contract as SQS and Sidekiq.
+
+### 5. Why Postgres and not Redis or Kafka?
+Transactional enqueue (the job commits with the order or not at all), one less
+stateful system, and SQL for debugging. The cost is a throughput ceiling around
+the database's commit rate. I measured where it flattens, about 10–12k jobs/s on a
+laptop, and I know the next four steps (ADR-007): batch completions,
+`synchronous_commit = off` for completions only, moving finished rows out of the hot
+table, sharding queues across databases. Past ~50k/s I'd use Kafka.
+
+### 6. How does it scale on Kubernetes?
+API: stateless, HPA on CPU. Workers: KEDA scales on `count(*)` of ready jobs, served
+by a partial index, targeting 200 per replica. Not CPU, because I/O-bound workers
+sit at low CPU while the backlog grows. Scale up fast (100% per 15 s), down slowly
+(25% per minute after 2 minutes) to avoid flapping.
+
+### 7. How do deploys avoid losing or duplicating work?
+SIGTERM triggers a cancellation token: the worker stops claiming, waits up to 25 s for
+in-flight jobs, then exits. The pod's grace period is 35 s, so Kubernetes never
+SIGKILLs mid-drain. Anything still running is retried after lease expiry. The API
+pod's `preStop` sleep lets the Service remove it from endpoints before it stops
+accepting. Migrations run in an init container under an advisory lock, and are
+written expand/contract because old and new pods overlap.
+
+### 8. Why does the database own the clock?
+Leases and retry times use Postgres `now()`; the app only sends durations. A pod with
+a fast clock would otherwise schedule retries early or think healthy leases had
+expired.
+
+### 9. How do cron jobs fire once with 5 API replicas?
+Each replica's maintenance tick does `SELECT due schedules FOR UPDATE SKIP LOCKED`, so
+only one replica holds each due schedule. The job it inserts has idempotency key
+`cron:{name}:{tick}` as a second guard. Missed ticks after an outage fire once, not
+once per tick. Tested with 8 concurrent schedulers.
+
+### 10. Why NOTIFY if you also poll?
+NOTIFY gives ~1 ms pickup (measured p99 2.1 ms) without hammering the database, but it
+isn't durable: notifications during a reconnect are lost. So it's a hint, and a 1 s
+poll is the safety net. NOTIFY is transactional, so it never announces a job that
+rolled back.
+
+## Code-quality talking points
+
+- **Hexagonal layout.** The `JobStore` trait lives in `core`; the runtime and API are
+  generic over it and never import sqlx. The core crate has no IO, so its rules are
+  pure functions with unit tests (the retry policy takes the random number as a
+  parameter so it's deterministic in tests).
+- **Make invalid states unrepresentable.** `JobState` enum; a `Lease` value is
+  required to complete a job; a DB `CHECK` ties `running` to having a lease.
+- **Boundary validation** in one place (`NewJob::validate`) before any SQL; DTOs
+  with `deny_unknown_fields`; the lease token is never serialized by the API.
+- **Errors map once.** `CoreError` → exactly one HTTP status; storage errors are
+  logged with detail but returned as a generic 503, so nothing internal leaks.
+- **Failure isolation.** Each handler runs in its own task: panics become retryable
+  failures; timeouts abort the task.
+- **Gates.** `clippy::pedantic` with warnings as errors, `unsafe_code = "forbid"`,
+  cargo-deny, CodeQL, gitleaks, kubeconform, and a CI benchmark that fails on any
+  duplicate execution.
+
+## Questions to expect (with short answers)
+
+| Question | Answer |
+|---|---|
+| What breaks first at 10x load? | Commit rate on completions. Fix: batch acks, async commit for acks |
+| What if Postgres goes down? | API returns 503, readiness fails, workers back off; liveness stays green so pods aren't restarted. Nothing is lost: all state is in Postgres. HA comes from a managed primary/standby |
+| Table bloat? | Each job is updated 2–3 times. Autovacuum at 2% for `jobs`, partial indexes so the claim path ignores dead history, batched purge after retention |
+| A poison job that always crashes the worker process? | It burns its attempts via lease expiry and ends up dead, visible in `conveyor_queue_dead`. In-process panics are already caught |
+| Priority starvation? | Strict priority can starve low priority under sustained load. Fixes: separate queues per class, or aging (boost priority by wait time) |
+| Fairness between tenants? | Queue per tenant tier or a per-tenant concurrency cap; out of scope now |
+| Why not hold the row lock while the job runs? | One connection per running job and long transactions blocking vacuum (ADR-004) |
+| How would you add rate limiting per kind? | A token bucket per kind in the claim path, or a `concurrency_limit` per kind checked against running counts |
+| How do you test concurrency? | Integration tests against real Postgres with many concurrent tasks: claimers, idempotent enqueues, cron schedulers; plus the benchmark's exactly-once check |
+
+## What I'd build next
+
+1. Batched completions plus async commit (measure against the current ~12.7k/s).
+2. Per-kind concurrency limits and rate limits.
+3. A small dashboard for queue stats and the dead-letter list.
+4. Job dependencies (run B after A) via a `depends_on` column.
+5. Replace chrono with jiff once sqlx and cron support it (cargo-deny flags chrono as
+   unmaintained; currently an explicit, documented exception).

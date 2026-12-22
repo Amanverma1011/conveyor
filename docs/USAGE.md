@@ -1,0 +1,116 @@
+# Usage
+
+## HTTP API
+
+All `/v1` routes need `Authorization: Bearer <CONVEYOR_API_TOKEN>` when a token is
+configured. Errors always look like:
+
+```json
+{ "error": { "code": "invalid_request", "message": "priority must be in -100..=100" } }
+```
+
+| Code | Status | Meaning |
+|---|---|---|
+| `invalid_request` | 400 | Validation failed, unknown field, bad JSON |
+| `unauthorized` | 401 | Missing or wrong token |
+| `not_found` | 404 | No such job or schedule |
+| `conflict` | 409 | Transition not allowed (cancel a running job, retry a job that is not dead) |
+| `unavailable` | 503 | Database unreachable; retry with backoff |
+
+### Enqueue: `POST /v1/jobs`
+
+```json
+{
+  "queue": "emails",                  // required, [a-z0-9_.-]{1,64}
+  "kind": "email.send",               // required, picks the handler
+  "payload": { "to": "a@example.com" },  // any JSON, ≤ 256 KiB
+  "priority": 0,                      // -100..=100, higher first
+  "max_attempts": 5,                  // 1..=100
+  "timeout_secs": 300,                // 1..=86400; also the lease length
+  "run_at": "2027-01-01T09:00:00Z",   // or "delay_secs": 60 (not both)
+  "idempotency_key": "welcome-42"     // or the Idempotency-Key header
+}
+```
+
+`201 Created` with the job and a `Location` header. If the queue already has a job
+with that idempotency key: `200 OK`, the original job, and
+`Idempotent-Replayed: true`. Unknown fields are rejected.
+
+### Other routes
+
+| Route | Description |
+|---|---|
+| `GET /v1/jobs/{id}` | One job |
+| `GET /v1/jobs?queue=&state=&limit=&before=` | Newest first; pass `next_before` from the response as `before` for the next page |
+| `POST /v1/jobs/{id}/cancel` | Cancel a job that has not started (`409` if running or finished) |
+| `POST /v1/jobs/{id}/retry` | Requeue a dead job with a fresh attempt budget |
+| `GET /v1/queues/{queue}/stats` | `ready`, `scheduled`, `running`, `succeeded`, `dead`, `cancelled`, `oldest_ready_age_secs` |
+| `GET /v1/schedules` | All cron schedules |
+| `PUT /v1/schedules/{name}` | Create or replace: `{"queue","kind","payload","cron","enabled"}`; cron is 5-field (`*/5 * * * *`) or 6-field with seconds |
+| `DELETE /v1/schedules/{name}` | Remove a schedule |
+| `GET /healthz` | Liveness, no auth, no database |
+| `GET /readyz` | Readiness, no auth, pings the database |
+| `GET /metrics` | Prometheus text format |
+
+## Writing handlers
+
+Link `conveyor-runtime` and `conveyor-postgres` into your own binary:
+
+```rust
+use conveyor_runtime::{Handlers, JobError};
+
+let handlers = Handlers::new().register("invoice.render", |ctx| async move {
+    #[derive(serde::Deserialize)]
+    struct Input { invoice_id: i64 }
+    let input: Input = ctx.payload()?;                     // mismatch → permanent
+    let pdf = render(input.invoice_id).await
+        .map_err(JobError::retryable)?;                    // transient → retry
+    upload(pdf).await.map_err(JobError::retryable)?;
+    Ok(())
+});
+```
+
+Rules for handlers:
+
+- **Be idempotent.** Delivery is at-least-once. Use the job id as an idempotency key
+  with external APIs (Stripe, SES and most payment APIs accept one), or record
+  "done" for `ctx.job.id` in your own table in the same transaction as your write.
+- **Choose the error kind.** `retryable` for things that may work later (timeouts,
+  5xx, locks); `permanent` for things that never will (validation, 4xx, missing
+  record). Permanent errors skip the remaining attempts.
+- **Stay within `timeout_secs`.** The handler is aborted at the timeout and the
+  attempt counts as a retryable failure.
+- `ctx.job.attempt` tells you which attempt this is (1-based).
+
+### Enqueue in the same transaction as your write
+
+The point of a Postgres-backed queue: the job exists if and only if the order does.
+
+```sql
+BEGIN;
+INSERT INTO orders (...) VALUES (...);
+INSERT INTO jobs (id, queue, kind, payload)
+  VALUES (gen_random_uuid(), 'emails', 'receipt.send', '{"order_id": 123}');
+SELECT pg_notify('conveyor_jobs', 'emails');
+COMMIT;
+```
+
+## Configuration
+
+| Flag | Env | Default | Applies to |
+|---|---|---|---|
+| `--database-url` | `DATABASE_URL` | required | all |
+| `--db-max-connections` | `CONVEYOR_DB_MAX_CONNECTIONS` | 20 | all |
+| `--log-format` | `CONVEYOR_LOG_FORMAT` | text (`json` in k8s) | all |
+| | `RUST_LOG` | `info,sqlx=warn` | all |
+| `--bind` | `CONVEYOR_BIND` | `0.0.0.0:8080` | serve |
+| `--api-token` | `CONVEYOR_API_TOKEN` | unset = no auth | serve |
+| `--observe-queues` | `CONVEYOR_OBSERVE_QUEUES` | `default` | serve |
+| `--retention-hours` | `CONVEYOR_RETENTION_HOURS` | 168 | serve |
+| `--migrate` | `CONVEYOR_MIGRATE_ON_START` | false | serve |
+| `--queue` | `CONVEYOR_QUEUE` | `default` | work |
+| `--concurrency` | `CONVEYOR_CONCURRENCY` | 16 | work |
+| `--claim-batch` | `CONVEYOR_CLAIM_BATCH` | 16 | work |
+| `--worker-id` | `CONVEYOR_WORKER_ID` | `$HOSTNAME-pid` | work |
+| `--metrics-bind` | `CONVEYOR_METRICS_BIND` | `0.0.0.0:9090` | work |
+| `--shutdown-grace-secs` | `CONVEYOR_SHUTDOWN_GRACE_SECS` | 25 | work |
