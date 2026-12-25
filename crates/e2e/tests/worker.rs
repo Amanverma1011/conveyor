@@ -1,6 +1,5 @@
 //! The worker runtime end to end: real Postgres, real claim loop, real handlers.
-
-mod common;
+//! Exactly-once under load, shutdown, crashes and stuck heartbeats.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -8,36 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use conveyor_core::{JobState, JobStore, NewJob};
-use conveyor_postgres::PgJobStore;
-use conveyor_runtime::{CancellationToken, Handlers, JobError, Worker, WorkerConfig};
+use conveyor_e2e::{config, enqueue_slow, fast_retry, queue, start, store, wait_for_state};
+use conveyor_runtime::{CancellationToken, Handlers, WorkerConfig};
 use serde_json::json;
 use uuid::Uuid;
-
-use common::{fast_retry, queue, store, wait_for_state};
-
-fn config(q: &str, id: &str) -> WorkerConfig {
-    WorkerConfig {
-        poll_interval: Duration::from_millis(50),
-        shutdown_grace: Duration::from_secs(5),
-        retry: fast_retry(),
-        ..WorkerConfig::new(q, id)
-    }
-}
-
-fn start(
-    store: &Arc<PgJobStore>,
-    handlers: Handlers,
-    config: WorkerConfig,
-    shutdown: &CancellationToken,
-) -> tokio::task::JoinHandle<()> {
-    let worker = Worker::new(Arc::clone(store), handlers, config).expect("valid worker config");
-    let _listener = conveyor_postgres::spawn_wakeup_listener(
-        store.pool().clone(),
-        worker.queue().to_owned(),
-        worker.wake_handle(),
-    );
-    tokio::spawn(worker.run(shutdown.clone()))
-}
 
 #[tokio::test]
 async fn many_workers_run_every_job_exactly_once() {
@@ -97,148 +70,6 @@ async fn many_workers_run_every_job_exactly_once() {
 }
 
 #[tokio::test]
-async fn retryable_errors_are_retried_until_the_budget_runs_out() {
-    let store = Arc::new(store().await);
-    let q = queue();
-    let shutdown = CancellationToken::new();
-    let handlers = Handlers::new().register("always-503", |_| async {
-        Err(JobError::retryable("upstream returned 503"))
-    });
-    let worker = start(&store, handlers, config(&q, "w"), &shutdown);
-
-    let id = store
-        .enqueue(NewJob::new(&q, "always-503", json!({})).max_attempts(3))
-        .await
-        .unwrap()
-        .into_job()
-        .id;
-    let job = wait_for_state(&store, id, JobState::Dead, Duration::from_secs(10)).await;
-    assert_eq!(job.attempt, 3);
-    assert_eq!(job.last_error.as_deref(), Some("upstream returned 503"));
-
-    shutdown.cancel();
-    worker.await.unwrap();
-}
-
-#[tokio::test]
-async fn permanent_errors_go_straight_to_dead() {
-    let store = Arc::new(store().await);
-    let q = queue();
-    let shutdown = CancellationToken::new();
-    let handlers = Handlers::new().register("validate", |_| async {
-        Err(JobError::permanent("email address is malformed"))
-    });
-    let worker = start(&store, handlers, config(&q, "w"), &shutdown);
-
-    let bad = store
-        .enqueue(NewJob::new(&q, "validate", json!({})))
-        .await
-        .unwrap()
-        .into_job()
-        .id;
-    assert_eq!(
-        wait_for_state(&store, bad, JobState::Dead, Duration::from_secs(10))
-            .await
-            .attempt,
-        1
-    );
-
-    shutdown.cancel();
-    worker.await.unwrap();
-}
-
-#[tokio::test]
-async fn unknown_kinds_are_retried_until_a_worker_knows_them() {
-    let store = Arc::new(store().await);
-    let q = queue();
-    let id = store
-        .enqueue(NewJob::new(&q, "new.kind", json!({})).max_attempts(100))
-        .await
-        .unwrap()
-        .into_job()
-        .id;
-
-    // an old worker that does not know the kind yet, as in a rolling deploy
-    let old = CancellationToken::new();
-    let old_worker = start(&store, Handlers::new(), config(&q, "old"), &old);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let job = store.get(id).await.unwrap();
-        assert_ne!(job.state, JobState::Dead, "unknown kind must not be buried");
-        if job.attempt >= 2 {
-            assert!(job.last_error.unwrap().contains("no handler registered"));
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "job was never retried"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    old.cancel();
-    old_worker.await.unwrap();
-
-    let new = CancellationToken::new();
-    let handlers = Handlers::new().register("new.kind", |_| async { Ok(()) });
-    let new_worker = start(&store, handlers, config(&q, "new"), &new);
-    wait_for_state(&store, id, JobState::Succeeded, Duration::from_secs(10)).await;
-    new.cancel();
-    new_worker.await.unwrap();
-}
-
-#[tokio::test]
-async fn a_panicking_handler_is_contained_and_retried() {
-    let store = Arc::new(store().await);
-    let q = queue();
-    let shutdown = CancellationToken::new();
-    let handlers = Handlers::new().register("panics-once", |ctx| async move {
-        assert!(ctx.job.attempt > 1, "simulated bug on the first attempt");
-        Ok(())
-    });
-    let worker = start(&store, handlers, config(&q, "w"), &shutdown);
-
-    let id = store
-        .enqueue(NewJob::new(&q, "panics-once", json!({})))
-        .await
-        .unwrap()
-        .into_job()
-        .id;
-    let job = wait_for_state(&store, id, JobState::Succeeded, Duration::from_secs(10)).await;
-    assert_eq!(job.attempt, 2);
-    assert_eq!(job.last_error.as_deref(), Some("handler panicked"));
-
-    shutdown.cancel();
-    worker.await.unwrap();
-}
-
-#[tokio::test]
-async fn slow_handlers_time_out_and_are_retried() {
-    let store = Arc::new(store().await);
-    let q = queue();
-    let shutdown = CancellationToken::new();
-    let handlers = Handlers::new().register("slow-then-fast", |ctx| async move {
-        if ctx.job.attempt == 1 {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        }
-        Ok(())
-    });
-    let worker = start(&store, handlers, config(&q, "w"), &shutdown);
-
-    let id = store
-        .enqueue(NewJob::new(&q, "slow-then-fast", json!({})).timeout_secs(1))
-        .await
-        .unwrap()
-        .into_job()
-        .id;
-    let job = wait_for_state(&store, id, JobState::Succeeded, Duration::from_secs(10)).await;
-    assert_eq!(job.attempt, 2);
-    assert!(job.last_error.unwrap().contains("timed out"));
-
-    shutdown.cancel();
-    worker.await.unwrap();
-}
-
-#[tokio::test]
 async fn shutdown_waits_for_in_flight_jobs() {
     let store = Arc::new(store().await);
     let q = queue();
@@ -255,7 +86,7 @@ async fn shutdown_waits_for_in_flight_jobs() {
     });
     let worker = start(&store, handlers, config(&q, "w"), &shutdown);
 
-    let ids: Vec<_> = futures_ids(&store, &q, 5).await;
+    let ids: Vec<_> = enqueue_slow(&store, &q, 5).await;
     while started.load(Ordering::SeqCst) < 5 {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -294,7 +125,7 @@ async fn handlers_are_stopped_when_the_shutdown_grace_runs_out() {
     };
     let worker = start(&store, handlers, config, &shutdown);
 
-    futures_ids(&store, &q, 1).await;
+    enqueue_slow(&store, &q, 1).await;
     while started.load(Ordering::SeqCst) < 1 {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -430,19 +261,4 @@ async fn a_stuck_heartbeat_does_not_delay_the_timeout() {
     );
     shutdown.cancel();
     worker.await.unwrap();
-}
-
-async fn futures_ids(store: &PgJobStore, q: &str, n: usize) -> Vec<Uuid> {
-    let mut ids = Vec::new();
-    for _ in 0..n {
-        ids.push(
-            store
-                .enqueue(NewJob::new(q, "slow", json!({})))
-                .await
-                .unwrap()
-                .into_job()
-                .id,
-        );
-    }
-    ids
 }

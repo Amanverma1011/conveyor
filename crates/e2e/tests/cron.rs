@@ -1,16 +1,15 @@
 //! Cron schedules against a real Postgres.
 
-mod common;
-
+use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{Datelike, Weekday};
+use chrono::{Datelike, Utc, Weekday};
 use conveyor_core::{JobStore, ListFilter, NewCronSchedule};
 use conveyor_postgres::PgJobStore;
 use serde_json::json;
 use uuid::Uuid;
 
-use common::{make_schedule_due, queue, store};
+use conveyor_e2e::{futures_join, make_schedule_due, queue, store};
 
 fn schedule(cron: &str) -> NewCronSchedule {
     NewCronSchedule {
@@ -136,4 +135,48 @@ async fn a_schedule_that_cannot_fire_does_not_block_the_others() {
 
     store.delete_schedule(&broken).await.unwrap();
     store.delete_schedule(&good.name).await.unwrap();
+}
+
+#[tokio::test]
+async fn cron_tick_fires_exactly_once_across_concurrent_schedulers() {
+    let store = Arc::new(store().await);
+    let q = queue();
+    let name = format!("nightly-{}", uuid::Uuid::new_v4().simple());
+    store
+        .upsert_schedule(NewCronSchedule {
+            name: name.clone(),
+            queue: q.clone(),
+            kind: "report.build".into(),
+            payload: json!({}),
+            cron: "0 2 * * *".into(),
+            enabled: true,
+        })
+        .await
+        .unwrap();
+    make_schedule_due(&store, &name).await;
+
+    // Eight replicas run their maintenance tick at the same moment.
+    let ticks = (0..8).map(|_| {
+        let store = Arc::clone(&store);
+        tokio::spawn(async move { store.enqueue_due_cron(100).await.unwrap() })
+    });
+    futures_join(ticks).await;
+    // a scheduler from a parallel test may still hold the row; wait for its commit
+    assert_eq!(
+        fire_until_enqueued(&store, &q).await,
+        1,
+        "one tick, one job"
+    );
+    let schedule = store
+        .list_schedules()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap();
+    assert!(
+        schedule.next_run_at > Utc::now(),
+        "schedule advanced to its next tick"
+    );
+    store.delete_schedule(&name).await.unwrap();
 }

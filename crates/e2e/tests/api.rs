@@ -1,7 +1,5 @@
 //! The HTTP API against a real Postgres, driven in-process through the router.
 
-mod common;
-
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -15,7 +13,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use common::{LEASE, queue, store};
+use conveyor_e2e::{LEASE, queue, store};
 
 const TOKEN: &str = "test-token";
 

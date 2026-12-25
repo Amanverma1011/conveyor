@@ -1,19 +1,14 @@
-//! The `PgJobStore` contract, tested against a real Postgres. These are the
-//! guarantees the rest of the system relies on.
-
-mod common;
+//! The `PgJobStore` contract, tested against a real Postgres: enqueue, claim,
+//! ordering and validation. Leases and outcomes are in `lease.rs`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use conveyor_core::{CoreError, FailureOutcome, JobState, JobStore, NewCronSchedule, NewJob};
+use conveyor_core::{CoreError, JobState, JobStore, NewJob};
+use conveyor_e2e::{LEASE, futures_join, queue, store};
 use serde_json::json;
-
-use common::{LEASE, fast_retry, make_schedule_due, queue, store};
-
-const SHORT_LEASE: Duration = Duration::from_secs(1);
 
 #[tokio::test]
 async fn enqueue_then_claim_leases_the_job() {
@@ -155,216 +150,6 @@ async fn future_jobs_wait_for_run_at() {
 }
 
 #[tokio::test]
-async fn expired_lease_is_reaped_and_the_stale_worker_is_fenced() {
-    let store = store().await;
-    let q = queue();
-    let id = store
-        .enqueue(NewJob::new(&q, "k", json!({})))
-        .await
-        .unwrap()
-        .into_job()
-        .id;
-
-    // Worker A claims with a 1 s lease, then stalls (GC pause, network partition)
-    // past it. The job's 300 s timeout does not matter: the lease does.
-    let a = store
-        .claim(&q, "worker-a", 1, SHORT_LEASE)
-        .await
-        .unwrap()
-        .remove(0)
-        .lease()
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
-    assert!(store.reap_expired(&fast_retry(), 100).await.unwrap() >= 1);
-    tokio::time::sleep(Duration::from_millis(50)).await; // past the tiny backoff
-
-    // Worker B takes the job over with a new token.
-    let b = store
-        .claim(&q, "worker-b", 1, LEASE)
-        .await
-        .unwrap()
-        .remove(0);
-    assert_eq!(b.attempt, 2);
-    let b = b.lease().unwrap();
-    assert_ne!(a.token, b.token);
-
-    // A wakes up: every write it tries is rejected.
-    assert!(matches!(
-        store.heartbeat(a, LEASE).await,
-        Err(CoreError::LeaseLost)
-    ));
-    assert!(matches!(store.complete(a).await, Err(CoreError::LeaseLost)));
-    assert!(matches!(
-        store.fail(a, "late", FailureOutcome::Dead).await,
-        Err(CoreError::LeaseLost)
-    ));
-
-    store.complete(b).await.unwrap();
-    let job = store.get(id).await.unwrap();
-    assert_eq!(job.state, JobState::Succeeded);
-    assert_eq!(job.attempt, 2);
-}
-
-#[tokio::test]
-async fn reaper_buries_jobs_out_of_attempts() {
-    let store = store().await;
-    let q = queue();
-    let id = store
-        .enqueue(NewJob::new(&q, "k", json!({})).max_attempts(1))
-        .await
-        .unwrap()
-        .into_job()
-        .id;
-    store.claim(&q, "w", 1, SHORT_LEASE).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
-    store.reap_expired(&fast_retry(), 100).await.unwrap();
-
-    let job = store.get(id).await.unwrap();
-    assert_eq!(job.state, JobState::Dead);
-    assert!(job.last_error.unwrap().contains("lease expired"));
-}
-
-#[tokio::test]
-async fn failure_with_retry_reschedules_with_a_delay() {
-    let store = store().await;
-    let q = queue();
-    store
-        .enqueue(NewJob::new(&q, "k", json!({})))
-        .await
-        .unwrap();
-    let job = store.claim(&q, "w", 1, LEASE).await.unwrap().remove(0);
-    store
-        .fail(
-            job.lease().unwrap(),
-            "503 from upstream",
-            FailureOutcome::RetryAfter(Duration::from_secs(60)),
-        )
-        .await
-        .unwrap();
-
-    let job = store.get(job.id).await.unwrap();
-    assert_eq!(job.state, JobState::Available);
-    assert!(job.run_at > Utc::now() + chrono::Duration::seconds(50));
-    assert_eq!(job.last_error.as_deref(), Some("503 from upstream"));
-    assert!(job.lease_token.is_none());
-    assert!(
-        store.claim(&q, "w", 1, LEASE).await.unwrap().is_empty(),
-        "not claimable before its retry time"
-    );
-}
-
-#[tokio::test]
-async fn a_failure_message_with_nul_characters_is_still_recorded() {
-    let store = store().await;
-    let q = queue();
-    store
-        .enqueue(NewJob::new(&q, "k", json!({})))
-        .await
-        .unwrap();
-    let job = store.claim(&q, "w", 1, LEASE).await.unwrap().remove(0);
-    store
-        .fail(job.lease().unwrap(), "binary\0body", FailureOutcome::Dead)
-        .await
-        .unwrap();
-    let job = store.get(job.id).await.unwrap();
-    assert_eq!(job.state, JobState::Dead);
-    assert_eq!(job.last_error.as_deref(), Some("binarybody"));
-}
-
-#[tokio::test]
-async fn cancel_only_applies_to_waiting_jobs() {
-    let store = store().await;
-    let q = queue();
-    let waiting = store
-        .enqueue(NewJob::new(&q, "k", json!({})))
-        .await
-        .unwrap()
-        .into_job();
-    assert_eq!(
-        store.cancel(waiting.id).await.unwrap().state,
-        JobState::Cancelled
-    );
-
-    let running = store
-        .enqueue(NewJob::new(&q, "k", json!({})))
-        .await
-        .unwrap()
-        .into_job();
-    store.claim(&q, "w", 1, LEASE).await.unwrap();
-    assert!(matches!(
-        store.cancel(running.id).await,
-        Err(CoreError::Conflict(_))
-    ));
-    assert!(matches!(
-        store.cancel(uuid::Uuid::new_v4()).await,
-        Err(CoreError::NotFound)
-    ));
-}
-
-#[tokio::test]
-async fn dead_jobs_can_be_requeued_with_a_fresh_budget() {
-    let store = store().await;
-    let q = queue();
-    store
-        .enqueue(NewJob::new(&q, "k", json!({})))
-        .await
-        .unwrap();
-    let job = store.claim(&q, "w", 1, LEASE).await.unwrap().remove(0);
-    store
-        .fail(job.lease().unwrap(), "bad payload", FailureOutcome::Dead)
-        .await
-        .unwrap();
-
-    let requeued = store.requeue_dead(job.id).await.unwrap();
-    assert_eq!((requeued.state, requeued.attempt), (JobState::Available, 0));
-    assert!(matches!(
-        store.requeue_dead(job.id).await,
-        Err(CoreError::Conflict(_))
-    ));
-}
-
-#[tokio::test]
-async fn cron_tick_fires_exactly_once_across_concurrent_schedulers() {
-    let store = Arc::new(store().await);
-    let q = queue();
-    let name = format!("nightly-{}", uuid::Uuid::new_v4().simple());
-    store
-        .upsert_schedule(NewCronSchedule {
-            name: name.clone(),
-            queue: q.clone(),
-            kind: "report.build".into(),
-            payload: json!({}),
-            cron: "0 2 * * *".into(),
-            enabled: true,
-        })
-        .await
-        .unwrap();
-    make_schedule_due(&store, &name).await;
-
-    // Eight replicas run their maintenance tick at the same moment.
-    let ticks = (0..8).map(|_| {
-        let store = Arc::clone(&store);
-        tokio::spawn(async move { store.enqueue_due_cron(100).await.unwrap() })
-    });
-    futures_join(ticks).await;
-
-    let stats = store.stats(&q).await.unwrap();
-    assert_eq!(stats.ready, 1, "one tick, one job");
-    let schedule = store
-        .list_schedules()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|s| s.name == name)
-        .unwrap();
-    assert!(
-        schedule.next_run_at > Utc::now(),
-        "schedule advanced to its next tick"
-    );
-    store.delete_schedule(&name).await.unwrap();
-}
-
-#[tokio::test]
 async fn delays_are_measured_by_the_database_clock() {
     let store = store().await;
     let q = queue();
@@ -388,66 +173,10 @@ async fn delays_are_measured_by_the_database_clock() {
 }
 
 #[tokio::test]
-async fn purge_deletes_only_old_finished_jobs_and_keeps_dead_ones() {
-    let store = store().await;
-    let q = queue();
-    let ids = futures_finished(&store, &q).await;
-    let waiting = store
-        .enqueue(NewJob::new(&q, "k", json!({})))
-        .await
-        .unwrap()
-        .into_job();
-    sqlx::query("update jobs set finished_at = now() - interval '30 days' where id = any($1)")
-        .bind(&ids[..])
-        .execute(store.pool())
-        .await
-        .unwrap();
-
-    let week = Duration::from_secs(7 * 24 * 3600);
-    store.purge_finished(week, 10_000).await.unwrap();
-    assert!(matches!(store.get(ids[0]).await, Err(CoreError::NotFound)));
-    assert_eq!(store.get(ids[1]).await.unwrap().state, JobState::Dead);
-    assert_eq!(
-        store.get(waiting.id).await.unwrap().state,
-        JobState::Available
-    );
-
-    store.purge_dead(week, 10_000).await.unwrap();
-    assert!(matches!(store.get(ids[1]).await, Err(CoreError::NotFound)));
-}
-
-/// One succeeded and one dead job in `q`, in that order.
-async fn futures_finished(store: &conveyor_postgres::PgJobStore, q: &str) -> [uuid::Uuid; 2] {
-    for _ in 0..2 {
-        store.enqueue(NewJob::new(q, "k", json!({}))).await.unwrap();
-    }
-    let mut claimed = store.claim(q, "w", 2, LEASE).await.unwrap();
-    let dead = claimed.pop().unwrap();
-    let done = claimed.pop().unwrap();
-    store.complete(done.lease().unwrap()).await.unwrap();
-    store
-        .fail(dead.lease().unwrap(), "boom", FailureOutcome::Dead)
-        .await
-        .unwrap();
-    [done.id, dead.id]
-}
-
-#[tokio::test]
 async fn invalid_input_never_reaches_the_database() {
     let store = store().await;
     let result = store
         .enqueue(NewJob::new("Bad Queue!", "k", json!({})))
         .await;
     assert!(matches!(result, Err(CoreError::Validation(_))));
-}
-
-/// Awaits spawned tasks and returns their outputs, propagating panics.
-async fn futures_join<T: Send + 'static>(
-    tasks: impl IntoIterator<Item = tokio::task::JoinHandle<T>>,
-) -> Vec<T> {
-    let mut out = Vec::new();
-    for task in tasks {
-        out.push(task.await.expect("task panicked"));
-    }
-    out
 }
