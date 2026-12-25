@@ -22,6 +22,11 @@ use conveyor_runtime::{MaintenanceConfig, Worker, WorkerConfig, run_maintenance}
 
 use crate::config::{Cli, Command, ServeArgs, WorkArgs};
 
+// mimalloc replaces the platform allocator, so every build and platform uses the
+// same one; compare with `conveyor bench` before changing it
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
