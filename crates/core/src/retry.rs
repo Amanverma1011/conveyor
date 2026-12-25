@@ -6,7 +6,7 @@ use std::time::Duration;
 pub enum FailureKind {
     /// Transient: a timeout, a 503, a crashed worker. Try again later.
     Retryable,
-    /// Retrying cannot help: bad payload, unknown kind, business rule violated.
+    /// Retrying cannot help: bad payload, business rule violated.
     Permanent,
 }
 

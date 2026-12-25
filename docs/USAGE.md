@@ -81,6 +81,9 @@ Rules for handlers:
 - **Stay within `timeout_secs`.** The handler is aborted at the timeout and the
   attempt counts as a retryable failure.
 - `ctx.job.attempt` tells you which attempt this is (1-based).
+- A job whose `kind` has no handler on the worker that claimed it fails as
+  retryable, so during a rolling deploy an old worker cannot bury a kind that only
+  the new release knows. It still uses up an attempt each time.
 
 ### Enqueue in the same transaction as your write
 

@@ -121,7 +121,7 @@ async fn retryable_errors_are_retried_until_the_budget_runs_out() {
 }
 
 #[tokio::test]
-async fn permanent_errors_and_unknown_kinds_go_straight_to_dead() {
+async fn permanent_errors_go_straight_to_dead() {
     let store = Arc::new(store().await);
     let q = queue();
     let shutdown = CancellationToken::new();
@@ -136,28 +136,54 @@ async fn permanent_errors_and_unknown_kinds_go_straight_to_dead() {
         .unwrap()
         .into_job()
         .id;
-    let unknown = store
-        .enqueue(NewJob::new(&q, "no.such.kind", json!({})))
-        .await
-        .unwrap()
-        .into_job()
-        .id;
     assert_eq!(
         wait_for_state(&store, bad, JobState::Dead, Duration::from_secs(10))
             .await
             .attempt,
         1
     );
-    let unknown = wait_for_state(&store, unknown, JobState::Dead, Duration::from_secs(10)).await;
-    assert!(
-        unknown
-            .last_error
-            .unwrap()
-            .contains("no handler registered")
-    );
 
     shutdown.cancel();
     worker.await.unwrap();
+}
+
+#[tokio::test]
+async fn unknown_kinds_are_retried_until_a_worker_knows_them() {
+    let store = Arc::new(store().await);
+    let q = queue();
+    let id = store
+        .enqueue(NewJob::new(&q, "new.kind", json!({})).max_attempts(100))
+        .await
+        .unwrap()
+        .into_job()
+        .id;
+
+    // an old worker that does not know the kind yet, as in a rolling deploy
+    let old = CancellationToken::new();
+    let old_worker = start(&store, Handlers::new(), config(&q, "old"), &old);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let job = store.get(id).await.unwrap();
+        assert_ne!(job.state, JobState::Dead, "unknown kind must not be buried");
+        if job.attempt >= 2 {
+            assert!(job.last_error.unwrap().contains("no handler registered"));
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "job was never retried"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    old.cancel();
+    old_worker.await.unwrap();
+
+    let new = CancellationToken::new();
+    let handlers = Handlers::new().register("new.kind", |_| async { Ok(()) });
+    let new_worker = start(&store, handlers, config(&q, "new"), &new);
+    wait_for_state(&store, id, JobState::Succeeded, Duration::from_secs(10)).await;
+    new.cancel();
+    new_worker.await.unwrap();
 }
 
 #[tokio::test]

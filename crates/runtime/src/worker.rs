@@ -192,8 +192,11 @@ async fn execute<S: JobStore>(
     let clock = Instant::now();
     let attempt = match handlers.get(&kind) {
         Some(handler) => run_with_lease(store.as_ref(), handler, &job, lease).await,
-        None => Attempt::Finished(Err(JobError::permanent(format!(
-            "no handler registered for kind `{kind}`"
+        // retryable, not permanent: during a rolling deploy an old worker can claim a
+        // kind only the new release knows, and the job must survive until a new
+        // worker takes it.
+        None => Attempt::Finished(Err(JobError::retryable(format!(
+            "no handler registered for kind `{kind}` on this worker"
         )))),
     };
     metrics::histogram!("conveyor_job_duration_seconds", "queue" => queue.clone(), "kind" => kind.clone())
