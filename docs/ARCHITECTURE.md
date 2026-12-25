@@ -256,6 +256,14 @@ Metrics (Prometheus, `/metrics` on API `:8080` and workers `:9090`):
 | `conveyor_queue_lag_seconds{queue}` | gauge | age of the oldest ready job: the alerting metric |
 | `conveyor_reaped_total`, `conveyor_cron_fired_total`, `conveyor_purged_total` | counter | maintenance health |
 
+The `kind` label is the job's kind only if the worker has a handler for it, and
+`unknown` otherwise: clients choose kinds, so passing them through would let any
+client create unbounded time series.
+
+Every API replica exports the same `conveyor_queue_*` gauges (each reads the same
+table). Aggregate them with `max by (queue)`, never `sum`, which multiplies the
+backlog by the replica count.
+
 Logs are structured (JSON in Kubernetes) with job id, kind and attempt. Every HTTP
 request carries an `x-request-id` (generated if absent, echoed back). Statements
 slower than 500 ms are logged by sqlx.

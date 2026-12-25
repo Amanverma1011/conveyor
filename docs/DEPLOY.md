@@ -54,7 +54,7 @@ Jobs those pods were running stay `running` until their lease expires
 | Secrets | `conveyor-secrets` (DATABASE_URL, CONVEYOR_API_TOKEN) from External Secrets / Sealed Secrets / CSI driver, never committed |
 | Image | Pin a version tag from GHCR (`release.yml` publishes on `v*` tags, with SBOM and provenance) |
 | Ingress | TLS-terminating Ingress or Gateway in front of `svc/conveyor-api`; the API speaks plain HTTP inside the cluster |
-| Metrics | Scrape annotations are on the pods. Alert on `conveyor_queue_lag_seconds > 60`, rising `conveyor_queue_dead`, `rate(conveyor_jobs_total{outcome="lease_lost"}) > 0` |
+| Metrics | Scrape annotations are on the pods. Alert on `max by (queue) (conveyor_queue_lag_seconds) > 60`, rising `max by (queue) (conveyor_queue_dead)`, `rate(conveyor_jobs_total{outcome="lease_lost"}) > 0`. Every API replica exports the same queue gauges, so aggregate them with `max by (queue)`, never `sum` |
 | Retention | `CONVEYOR_RETENTION_HOURS` (default 7 days) bounds table size |
 | Migrations | Expand/contract only (old and new pods overlap during rollout). See DECISIONS ADR-012 |
 | Graceful shutdown | Keep `CONVEYOR_SHUTDOWN_GRACE_SECS` below `terminationGracePeriodSeconds` |
