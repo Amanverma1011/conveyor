@@ -7,14 +7,28 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::LogFormat;
 
-pub fn init_tracing(format: LogFormat) {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,tower_http=info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+/// Log level when `RUST_LOG` is unset. Set `RUST_LOG=sqlx=debug` to see every
+/// statement by its `--sql` name with its duration.
+const DEFAULT_LOG_FILTER: &str = "info,sqlx=warn,tower_http=info";
+
+/// Installs the global subscriber. Logs are written by a background thread, so a
+/// slow stdout (a busy log collector) never blocks a request or a job. Keep the
+/// returned guard alive for the life of the process: dropping it flushes and stops
+/// the writer.
+pub fn init_tracing(format: LogFormat) -> tracing_appender::non_blocking::WorkerGuard {
+    let filter = match EnvFilter::try_from_default_env() {
+        Ok(filter) => filter,
+        Err(_) => EnvFilter::new(DEFAULT_LOG_FILTER),
+    };
+    let (writer, guard) = tracing_appender::non_blocking(std::io::stdout());
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(writer);
     match format {
         LogFormat::Json => builder.json().flatten_event(true).init(),
         LogFormat::Text => builder.init(),
     }
+    guard
 }
 
 /// Installs the global Prometheus recorder. Duration histograms use buckets that

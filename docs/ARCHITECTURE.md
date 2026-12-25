@@ -266,5 +266,8 @@ table). Aggregate them with `max by (queue)`, never `sum`, which multiplies the
 backlog by the replica count.
 
 Logs are structured (JSON in Kubernetes) with job id, kind and attempt. Every HTTP
-request carries an `x-request-id` (generated if absent, echoed back). Statements
-slower than 500 ms are logged by sqlx.
+request carries an `x-request-id` (generated if absent, echoed back). Every SQL
+statement starts with a `--sql name` line, so sqlx logs it by name with its
+duration: at debug level for all statements (`RUST_LOG=sqlx=debug`), as a warning
+when slower than 100 ms. Logs are written by a background thread
+(`tracing-appender`), so a slow log pipe never blocks a request or a job.

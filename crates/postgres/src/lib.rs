@@ -22,6 +22,9 @@ use std::time::Duration;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, PgPool};
 
+/// Statements slower than this are logged as warnings.
+const SLOW_STATEMENT: Duration = Duration::from_millis(100);
+
 /// Pool settings. Workers need about one connection per claim loop plus one per
 /// in-flight write; the API needs one per concurrent request.
 #[derive(Debug, Clone)]
@@ -54,7 +57,11 @@ pub async fn connect(config: &PoolConfig) -> Result<PgPool, sqlx::Error> {
             "statement_timeout",
             format!("{}ms", config.statement_timeout.as_millis()),
         )])
-        .log_slow_statements(tracing::log::LevelFilter::Warn, Duration::from_millis(500));
+        // every statement starts with a `--sql name` line, which sqlx logs as its
+        // summary: debug logs name and time every query, and anything over
+        // SLOW_STATEMENT is a warning
+        .log_statements(tracing::log::LevelFilter::Debug)
+        .log_slow_statements(tracing::log::LevelFilter::Warn, SLOW_STATEMENT);
     PgPoolOptions::new()
         .max_connections(config.max_connections)
         .acquire_timeout(config.acquire_timeout)

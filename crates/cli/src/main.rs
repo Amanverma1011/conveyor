@@ -25,7 +25,7 @@ use crate::config::{Cli, Command, ServeArgs, WorkArgs};
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    telemetry::init_tracing(cli.log_format);
+    let _log_writer = telemetry::init_tracing(cli.log_format);
 
     let pool_config = PoolConfig {
         max_connections: cli.db_max_connections,
