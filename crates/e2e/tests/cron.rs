@@ -90,12 +90,14 @@ async fn re_saving_an_unchanged_schedule_keeps_a_due_tick() {
     store.upsert_schedule(new.clone()).await.unwrap();
     make_schedule_due(&store, &new.name).await;
 
-    let again = store.upsert_schedule(new.clone()).await.unwrap();
-    assert!(
-        again.next_run_at <= chrono::Utc::now(),
+    // a parallel test's scheduler may fire the tick before the re-save; either way
+    // the tick must end up as exactly one job
+    store.upsert_schedule(new.clone()).await.unwrap();
+    assert_eq!(
+        fire_until_enqueued(&store, &new.queue).await,
+        1,
         "the due tick was dropped"
     );
-    assert_eq!(fire_until_enqueued(&store, &new.queue).await, 1);
 
     make_schedule_due(&store, &new.name).await;
     let changed = NewCronSchedule {
