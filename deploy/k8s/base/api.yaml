@@ -75,7 +75,8 @@ spec:
             # the process stops accepting connections.
             preStop:
               sleep: { seconds: 5 }
-      terminationGracePeriodSeconds: 20
+      # 5 s preStop + up to 20 s for WebSocket workers to drain + margin.
+      terminationGracePeriodSeconds: 35
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname

@@ -35,11 +35,13 @@ them.
 |---|---|
 | No job is claimed by two workers at once | `SELECT … FOR UPDATE SKIP LOCKED` in the claim query |
 | A worker that lost its job cannot overwrite the result | Every write is conditional on a per-attempt **lease token** (fencing) |
-| Crashed or stuck workers don't lose jobs | Leases expire; the reaper retries or buries the job |
+| Crashed or stuck workers don't lose jobs | Short leases (10 s, renewed every ~3 s) expire; the reaper retries or buries the job |
 | Retries don't stampede a recovering service | Exponential backoff with jitter, capped |
 | Enqueue is safe to retry | `Idempotency-Key` → partial unique index; a retry returns the original job |
 | Each cron tick runs once, even with N schedulers | Row lock on the schedule + idempotency key derived from the tick |
-| Rolling deploys don't drop work | SIGTERM → stop claiming → drain in-flight jobs → exit |
+| Rolling deploys don't drop work | SIGTERM → stop claiming → drain in-flight jobs → exit; a job whose kind an old worker does not know is retried, not buried |
+| Dead jobs are kept | Succeeded and cancelled jobs are purged after retention; dead jobs only if a separate dead retention is set |
+| Workers in any language get the same fencing | WebSocket workers never see a lease token; the server writes through it, so a stale ack is rejected |
 
 Delivery is **at-least-once**: a job can run twice if a worker finishes the work and
 then dies before recording it. Handlers should be idempotent, the same contract as
@@ -48,28 +50,26 @@ exactly-once is impossible here and what fencing does buy.
 
 ## Benchmarks
 
-Measured with `conveyor bench` on a 12-core Windows 11 laptop, Postgres 18 with
-default settings on the same machine, release build. Every run also checks that
-every job succeeded on its first attempt (no duplicate execution).
+Measured with `conveyor bench` on a Ryzen 5 7535HS laptop (6 cores, 12 threads,
+15 GB, Windows 11), Postgres 18 with default settings on the same machine, release
+build, a fresh database per run. Every run also checks that every job succeeded on
+its first attempt (no duplicate execution).
 
-| Measurement | Result |
+| Measurement (two runs) | Result |
 |---|---|
-| Bulk enqueue (50,000 jobs, `unnest` batch insert) | **65,900 jobs/s** |
-| Drain a backlog, 4 workers × 32 concurrency | **12,700 jobs/s** |
-| Pickup latency at 200 jobs/s (enqueue → start), p50 / p95 / p99 | **0.9 / 1.4 / 2.1 ms** |
+| Bulk enqueue (50,000 jobs, `unnest` batch insert) | **31,200–37,600 jobs/s** |
+| Drain a backlog, 4 workers × 32 concurrency | **10,400–11,500 jobs/s** |
+| Pickup latency at 200 jobs/s (enqueue → start), p50 / p95 / p99 | **1.5–1.6 / 2.4–2.5 / 3.7–4.9 ms** |
 | Duplicate executions across all runs | **0** |
 
-Horizontal scaling, 30,000 no-op jobs (several runs, laptop disk, so expect noise):
-
-| Workers | 1 | 2 | 4 | 8 |
-|---|---|---|---|---|
-| Drain jobs/s | 5,400 | 8,000 | 8,300–12,700 | 9,000–11,600 |
-
-Throughput levels off at 4–8 workers because each completion is its own committed
-`UPDATE`, so the database's commit rate becomes the limit. For real jobs (an HTTP
-call, a few ms to seconds) the worker side dominates and adding workers scales
-almost linearly. [DECISIONS.md](docs/DECISIONS.md#adr-007) covers the next steps:
-batched acks, `synchronous_commit = off` for the jobs table, and partitioning.
+This laptop is noisy: the same drain configuration measured anywhere from 2,600
+to 11,500 jobs/s across runs on the same day, so these numbers show the order of
+magnitude, not a precise figure, and a scaling curve from it would be fiction.
+Throughput is bounded by the database's commit rate, since each completion is its
+own committed `UPDATE`. For real jobs (an HTTP call, a few ms to seconds) the
+worker side dominates. [DECISIONS.md](docs/DECISIONS.md#adr-007) covers the next
+steps: batched acks, `synchronous_commit = off` for the jobs table, and
+partitioning.
 
 ## Quick start
 
@@ -103,6 +103,10 @@ spawn_wakeup_listener(pool, "emails".into(), worker.wake_handle());
 worker.run(shutdown_token).await;                        // drains on SIGTERM
 ```
 
+Not in Rust? Connect a worker over the WebSocket protocol at
+`GET /v1/workers/connect` ([USAGE](docs/USAGE.md#workers-in-other-languages-websocket));
+[examples/ts-worker](examples/ts-worker) is a dependency-free TypeScript worker.
+
 ## Architecture
 
 ```mermaid
@@ -126,7 +130,7 @@ The code follows ports and adapters (hexagonal), as a Cargo workspace:
 | `conveyor-core` | Job model, validation, retry policy, cron, the `JobStore` trait. **No IO.** | nothing |
 | `conveyor-postgres` | `JobStore` on Postgres: SQL, migrations, `LISTEN` | core |
 | `conveyor-runtime` | Worker loop, heartbeats, timeouts, graceful drain; maintenance loop | core |
-| `conveyor-api` | Axum router, DTOs, error mapping, auth | core |
+| `conveyor-api` | Axum router, DTOs, error mapping, auth, WebSocket worker sessions | core |
 | `conveyor` (cli) | Wires it together: `migrate`, `serve`, `work`, `bench` | all |
 | `conveyor-e2e` | Integration tests against real Postgres | all |
 
@@ -138,10 +142,12 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Quality gates
 
 - `clippy::pedantic` with warnings as errors, `unsafe_code = "forbid"`
-- 45 tests: 20 unit and doc tests of pure domain rules, and 25 integration tests
-  against real Postgres. The integration tests cover concurrent claims, lease
-  fencing, idempotency races, cron exactly-once across 8 schedulers, handler panics,
-  timeouts and graceful drain; 6 of them go through the real HTTP router.
+- 79 tests: 35 unit and doc tests (domain rules, cron weekday translation, the
+  WebSocket protocol), and 44 integration tests against real Postgres. They cover
+  concurrent claims, lease fencing, crash recovery within seconds, idempotency
+  races, cron exactly-once across 8 schedulers, handler panics, timeouts, stuck
+  heartbeats and graceful drain; 8 go through the HTTP router and 6 through real
+  WebSocket connections.
 - CI: fmt, clippy, tests on Postgres 18, a benchmark smoke run, `cargo-deny`
   (advisories and licenses), gitleaks, CodeQL, kubeconform on the rendered
   manifests, and a Docker build.

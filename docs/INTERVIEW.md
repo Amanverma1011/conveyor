@@ -98,6 +98,15 @@ isn't durable: notifications during a reconnect are lost. So it's a hint, and a 
 poll is the safety net. NOTIFY is transactional, so it never announces a job that
 rolled back.
 
+### 11. How does a Node or Python worker use it?
+Over a WebSocket at `/v1/workers/connect`. The API pod claims on the worker's
+behalf, keeps the lease tokens and renews them, and sends jobs by id and attempt;
+the worker acks. Writes still go through the token, so fencing is unchanged and a
+stale ack is rejected. Application-level ping/pong closes a silent socket in 2.5 s
+and its jobs are retried at once; credits bound unacked jobs; a reconnect with the
+same worker id replaces the old session. *Proof:* `tests/sockets.rs` and
+`examples/ts-worker` (ADR-016).
+
 ## Code-quality talking points
 
 - **Hexagonal layout.** The `JobStore` trait lives in `core`; the runtime and API are
@@ -132,9 +141,12 @@ rolled back.
 
 ## What I'd build next
 
-1. Batched completions plus async commit (measure against the current ~12.7k/s).
+1. Batched completions plus async commit, measured with `conveyor bench` on a quieter
+   machine than a laptop (drain measured at 10.4k–11.5k jobs/s here, but runs vary).
 2. Per-kind concurrency limits and rate limits.
-3. A small dashboard for queue stats and the dead-letter list.
+3. A live dashboard over WebSocket: stats coalesced into 1 s windows, catch-up then
+   live, with replay that tolerates late commits.
 4. Job dependencies (run B after A) via a `depends_on` column.
-5. Replace chrono with jiff once sqlx and cron support it (cargo-deny flags chrono as
-   unmaintained; currently an explicit, documented exception).
+5. Replace chrono once the cron and sqlx crates no longer need it (cargo-deny flags
+   chrono as unmaintained; currently an explicit, documented exception).
+6. Cancel a running job: a cancel request the next heartbeat sees.

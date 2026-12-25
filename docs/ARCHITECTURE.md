@@ -11,6 +11,7 @@ flowchart TB
 
     subgraph API["conveyor-api pods (2–10, HPA on CPU)"]
         R[Axum router<br/>auth, limits, request ids]
+        WS[Worker sockets<br/>claim · renew · ack for remote workers]
         M[Maintenance loop<br/>reaper · cron · purge · gauges]
     end
 
@@ -25,6 +26,8 @@ flowchart TB
     PROM[Prometheus]
     KEDA[KEDA]
 
+    TSW[Workers in other languages] <-->|WebSocket /v1/workers/connect| WS
+    WS --> PG
     APP -->|POST /v1/jobs| R
     OPS -->|stats, cancel, retry, schedules| R
     R --> PG
@@ -212,6 +215,38 @@ to write, whatever bug a future change introduces.
 
 Autovacuum on `jobs` runs at 2% dead tuples instead of 20%: every job is updated 2–3
 times, so the table churns much faster than a typical OLTP table.
+
+## WebSocket workers
+
+```mermaid
+sequenceDiagram
+    participant W as Worker (any language)
+    participant S as API pod session
+    participant P as Postgres
+    W->>S: hello {worker_id, queue, kinds, credits}
+    S-->>W: hello {session_id, ping_interval_ms, credits}
+    S->>P: claim_kinds (SKIP LOCKED, lease 10 s)
+    P-->>S: jobs with lease tokens (kept here)
+    S-->>W: job {job_id, attempt, kind, payload}
+    loop every second
+        S-->>W: ping {t}
+        W->>S: pong {t}
+    end
+    loop every lease/3
+        S->>P: heartbeat (token)
+    end
+    W->>S: ack {job_id, attempt, outcome}
+    S->>P: complete / fail WHERE lease_token = held token
+    Note over S,P: disconnect → held jobs fail as retryable now;<br/>pod dies → leases expire in seconds, the reaper retries
+```
+
+A session is a task on the API pod that owns the socket. It claims only the kinds
+the worker announced and never more than its free credits, keeps each job's lease
+token and renews it, and writes the worker's acks through that token. An ack for
+an attempt the session no longer holds (timed out, or reassigned after a lost
+lease) is dropped. Silence over 2.5 s, a second connection with the same worker
+id, or a full outbound buffer ends the session. Details and close codes are in
+[USAGE](USAGE.md#workers-in-other-languages-websocket) and ADR-016.
 
 ## Kubernetes topology
 
