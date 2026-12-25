@@ -292,7 +292,13 @@ impl JobStore for PgJobStore {
         into_jobs(rows)
     }
 
-    async fn claim(&self, queue: &str, worker_id: &str, limit: u32) -> Result<Vec<Job>> {
+    async fn claim(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        limit: u32,
+        lease_for: Duration,
+    ) -> Result<Vec<Job>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -312,7 +318,7 @@ impl JobStore for PgJobStore {
                set state = 'running',
                    attempt = j.attempt + 1,
                    lease_token = gen_random_uuid(),
-                   lease_expires_at = now() + make_interval(secs => j.timeout_secs),
+                   lease_expires_at = now() + make_interval(secs => $4),
                    locked_by = $3,
                    started_at = now()
               from next
@@ -323,6 +329,7 @@ impl JobStore for PgJobStore {
         .bind(queue)
         .bind(i64::from(limit))
         .bind(worker_id)
+        .bind(secs(lease_for))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -332,15 +339,16 @@ impl JobStore for PgJobStore {
         Ok(jobs)
     }
 
-    async fn heartbeat(&self, lease: Lease) -> Result<()> {
+    async fn heartbeat(&self, lease: Lease, lease_for: Duration) -> Result<()> {
         let updated = sqlx::query(
             r"
-            update jobs set lease_expires_at = now() + make_interval(secs => timeout_secs)
+            update jobs set lease_expires_at = now() + make_interval(secs => $3)
             where id = $1 and lease_token = $2 and state = 'running'
             ",
         )
         .bind(lease.job_id)
         .bind(lease.token)
+        .bind(secs(lease_for))
         .execute(&self.pool)
         .await
         .map_err(db)?

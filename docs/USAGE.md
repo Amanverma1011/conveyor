@@ -26,7 +26,7 @@ configured. Errors always look like:
   "payload": { "to": "a@example.com" },  // any JSON, ≤ 256 KiB
   "priority": 0,                      // -100..=100, higher first
   "max_attempts": 5,                  // 1..=100
-  "timeout_secs": 300,                // 1..=86400; also the lease length
+  "timeout_secs": 300,                // 1..=86400; longest a single attempt may run
   "run_at": "2027-01-01T09:00:00Z",   // or "delay_secs": 60 (not both)
   "idempotency_key": "welcome-42"     // or the Idempotency-Key header
 }
@@ -115,6 +115,7 @@ COMMIT;
 | `--queue` | `CONVEYOR_QUEUE` | `default` | work |
 | `--concurrency` | `CONVEYOR_CONCURRENCY` | 16 | work |
 | `--claim-batch` | `CONVEYOR_CLAIM_BATCH` | 16 | work |
+| `--lease-secs` | `CONVEYOR_LEASE_SECS` | 10 | work; delay before a crashed worker's jobs are retried |
 | `--worker-id` | `CONVEYOR_WORKER_ID` | `$HOSTNAME-pid` | work |
 | `--metrics-bind` | `CONVEYOR_METRICS_BIND` | `0.0.0.0:9090` | work |
 | `--shutdown-grace-secs` | `CONVEYOR_SHUTDOWN_GRACE_SECS` | 25 | work |

@@ -84,6 +84,11 @@ pub struct WorkArgs {
     #[arg(long, env = "CONVEYOR_CLAIM_BATCH", default_value_t = 16)]
     pub claim_batch: u32,
 
+    /// How long a claimed job stays leased without a heartbeat: the delay before a
+    /// crashed worker's jobs are retried. Heartbeats renew it every third.
+    #[arg(long, env = "CONVEYOR_LEASE_SECS", default_value_t = 10)]
+    pub lease_secs: u64,
+
     /// Defaults to the pod name (`HOSTNAME`) plus the process id.
     #[arg(long, env = "CONVEYOR_WORKER_ID")]
     pub worker_id: Option<String>,

@@ -15,7 +15,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use common::{queue, store};
+use common::{LEASE, queue, store};
 
 const TOKEN: &str = "test-token";
 
@@ -162,7 +162,7 @@ async fn the_lease_token_is_never_exposed() {
         .unwrap()
         .into_job()
         .id;
-    store.claim(&q, "w", 1).await.unwrap();
+    store.claim(&q, "w", 1, LEASE).await.unwrap();
 
     let reply = call(&app, "GET", &format!("/v1/jobs/{id}"), None, &[]).await;
     assert_eq!(reply.status, StatusCode::OK);

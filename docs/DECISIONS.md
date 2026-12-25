@@ -80,9 +80,9 @@ simple and auto-releases on crash, but:
 - Job length is capped by `idle_in_transaction_session_timeout` / statement timeouts.
 
 A lease is a column (`lease_expires_at`) plus a token. The connection is used only
-for the claim, a heartbeat every `timeout/3`, and the final update. Crash detection
-costs up to `timeout_secs` of delay, which is the trade-off, and it is per job and
-configurable.
+for the claim, a heartbeat every third of the lease, and the final update. Crash
+detection costs up to one lease length of delay, which is the trade-off; ADR-015
+keeps that short.
 
 ---
 
@@ -234,3 +234,28 @@ returns `next_before` (the last id) and the next page queries
 `(created_at, id) < (cursor's created_at, id)` on the `(created_at desc, id desc)`
 index, so every page costs the same regardless of depth, and rows inserted
 meanwhile do not shift pages.
+
+---
+
+## ADR-015: A short lease, separate from the execution timeout
+
+Until this change the lease was the job's `timeout_secs` (300 s by default): one
+number meant both "how long may this run" and "how long does a silent worker keep
+the job". A worker killed by the OOM killer left its jobs stuck for up to five
+minutes.
+
+Now the worker leases jobs for `lease` (default 10 s, `--lease-secs`) and renews
+every third of it; `timeout_secs` only bounds the run, enforced by the worker. A
+crashed worker's jobs are retried about one lease after the crash, with no new
+protocol: claim and heartbeat take the lease length as a parameter.
+
+Costs and limits:
+
+- A heartbeat every ~3 s per running job instead of every 100 s. At 1,000 running
+  jobs that is ~330 small updates per second.
+- A worker whose heartbeats fail for a whole lease (database slow, network
+  partition) abandons the attempt, because the reaper may already have given the
+  job to another worker. Very short leases turn network jitter into reruns, so the
+  minimum is 1 s.
+- Mixed releases are safe: an old worker still extends its leases by
+  `timeout_secs`, the reaper only compares `lease_expires_at` with `now()`.

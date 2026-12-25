@@ -308,6 +308,68 @@ async fn handlers_are_stopped_when_the_shutdown_grace_runs_out() {
     );
 }
 
+#[tokio::test]
+async fn a_crashed_workers_job_is_retried_within_seconds() {
+    let store = Arc::new(store().await);
+    let q = queue();
+    let started = Arc::new(AtomicU32::new(0));
+    let s = Arc::clone(&started);
+    let handlers = Handlers::new().register("work", move |ctx| {
+        let s = Arc::clone(&s);
+        async move {
+            s.fetch_add(1, Ordering::SeqCst);
+            if ctx.job.attempt == 1 {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            Ok(())
+        }
+    });
+    let short = |id: &str| WorkerConfig {
+        lease: Duration::from_secs(1),
+        ..config(&q, id)
+    };
+    // the job may run for 300 s; only the 1 s lease decides how soon it is retried
+    let id = store
+        .enqueue(NewJob::new(&q, "work", json!({})))
+        .await
+        .unwrap()
+        .into_job()
+        .id;
+    let crashed = start(
+        &store,
+        handlers.clone(),
+        short("crashed"),
+        &CancellationToken::new(),
+    );
+    while started.load(Ordering::SeqCst) < 1 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    crashed.abort(); // the pod is killed: no drain, no heartbeat, no fail()
+    let killed_at = std::time::Instant::now();
+
+    let shutdown = CancellationToken::new();
+    let survivor = start(&store, handlers, short("survivor"), &shutdown);
+    let reaper = {
+        let store = Arc::clone(&store);
+        tokio::spawn(async move {
+            loop {
+                store.reap_expired(&fast_retry(), 100).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+    };
+    let job = wait_for_state(&store, id, JobState::Succeeded, Duration::from_secs(10)).await;
+    reaper.abort();
+    assert_eq!(job.attempt, 2);
+    assert!(
+        killed_at.elapsed() < Duration::from_secs(5),
+        "recovery took {:?}",
+        killed_at.elapsed()
+    );
+    shutdown.cancel();
+    survivor.await.unwrap();
+}
+
 /// Records when it is dropped, which is when the worker aborts the handler.
 struct DropClock(Arc<Mutex<Option<std::time::Instant>>>);
 

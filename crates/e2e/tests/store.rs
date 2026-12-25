@@ -11,7 +11,9 @@ use chrono::Utc;
 use conveyor_core::{CoreError, FailureOutcome, JobState, JobStore, NewCronSchedule, NewJob};
 use serde_json::json;
 
-use common::{fast_retry, make_schedule_due, queue, store};
+use common::{LEASE, fast_retry, make_schedule_due, queue, store};
+
+const SHORT_LEASE: Duration = Duration::from_secs(1);
 
 #[tokio::test]
 async fn enqueue_then_claim_leases_the_job() {
@@ -23,7 +25,7 @@ async fn enqueue_then_claim_leases_the_job() {
         .unwrap();
     assert!(!created.is_duplicate());
 
-    let claimed = store.claim(&q, "w1", 10).await.unwrap();
+    let claimed = store.claim(&q, "w1", 10, LEASE).await.unwrap();
     assert_eq!(claimed.len(), 1);
     let job = &claimed[0];
     assert_eq!(job.state, JobState::Running);
@@ -33,7 +35,7 @@ async fn enqueue_then_claim_leases_the_job() {
     assert!(job.lease_expires_at.unwrap() > Utc::now());
 
     assert!(
-        store.claim(&q, "w2", 10).await.unwrap().is_empty(),
+        store.claim(&q, "w2", 10, LEASE).await.unwrap().is_empty(),
         "a running job must not be claimed again"
     );
 }
@@ -72,7 +74,7 @@ async fn concurrent_claimers_never_get_the_same_job() {
         tokio::spawn(async move {
             let mut seen = Vec::new();
             loop {
-                let batch = store.claim(&q, &format!("w{w}"), 25).await.unwrap();
+                let batch = store.claim(&q, &format!("w{w}"), 25, LEASE).await.unwrap();
                 if batch.is_empty() {
                     return seen;
                 }
@@ -115,7 +117,7 @@ async fn claims_follow_priority_then_age() {
         .into_job();
 
     let order: Vec<_> = store
-        .claim(&q, "w", 10)
+        .claim(&q, "w", 10, LEASE)
         .await
         .unwrap()
         .into_iter()
@@ -135,8 +137,8 @@ async fn claims_follow_priority_then_age() {
         .await
         .unwrap()
         .into_job();
-    assert_eq!(store.claim(&q2, "w", 1).await.unwrap()[0].id, b.id);
-    assert_eq!(store.claim(&q2, "w", 1).await.unwrap()[0].id, a.id);
+    assert_eq!(store.claim(&q2, "w", 1, LEASE).await.unwrap()[0].id, b.id);
+    assert_eq!(store.claim(&q2, "w", 1, LEASE).await.unwrap()[0].id, a.id);
 }
 
 #[tokio::test]
@@ -147,7 +149,7 @@ async fn future_jobs_wait_for_run_at() {
         .enqueue(NewJob::new(&q, "k", json!({})).run_at(Utc::now() + chrono::Duration::hours(1)))
         .await
         .unwrap();
-    assert_eq!(store.claim(&q, "w", 10).await.unwrap(), vec![]);
+    assert_eq!(store.claim(&q, "w", 10, LEASE).await.unwrap(), vec![]);
     let stats = store.stats(&q).await.unwrap();
     assert_eq!((stats.ready, stats.scheduled), (0, 1));
 }
@@ -157,15 +159,16 @@ async fn expired_lease_is_reaped_and_the_stale_worker_is_fenced() {
     let store = store().await;
     let q = queue();
     let id = store
-        .enqueue(NewJob::new(&q, "k", json!({})).timeout_secs(1))
+        .enqueue(NewJob::new(&q, "k", json!({})))
         .await
         .unwrap()
         .into_job()
         .id;
 
-    // Worker A claims, then stalls (GC pause, network partition) past its lease.
+    // Worker A claims with a 1 s lease, then stalls (GC pause, network partition)
+    // past it. The job's 300 s timeout does not matter: the lease does.
     let a = store
-        .claim(&q, "worker-a", 1)
+        .claim(&q, "worker-a", 1, SHORT_LEASE)
         .await
         .unwrap()
         .remove(0)
@@ -176,14 +179,18 @@ async fn expired_lease_is_reaped_and_the_stale_worker_is_fenced() {
     tokio::time::sleep(Duration::from_millis(50)).await; // past the tiny backoff
 
     // Worker B takes the job over with a new token.
-    let b = store.claim(&q, "worker-b", 1).await.unwrap().remove(0);
+    let b = store
+        .claim(&q, "worker-b", 1, LEASE)
+        .await
+        .unwrap()
+        .remove(0);
     assert_eq!(b.attempt, 2);
     let b = b.lease().unwrap();
     assert_ne!(a.token, b.token);
 
     // A wakes up: every write it tries is rejected.
     assert!(matches!(
-        store.heartbeat(a).await,
+        store.heartbeat(a, LEASE).await,
         Err(CoreError::LeaseLost)
     ));
     assert!(matches!(store.complete(a).await, Err(CoreError::LeaseLost)));
@@ -203,16 +210,12 @@ async fn reaper_buries_jobs_out_of_attempts() {
     let store = store().await;
     let q = queue();
     let id = store
-        .enqueue(
-            NewJob::new(&q, "k", json!({}))
-                .timeout_secs(1)
-                .max_attempts(1),
-        )
+        .enqueue(NewJob::new(&q, "k", json!({})).max_attempts(1))
         .await
         .unwrap()
         .into_job()
         .id;
-    store.claim(&q, "w", 1).await.unwrap();
+    store.claim(&q, "w", 1, SHORT_LEASE).await.unwrap();
     tokio::time::sleep(Duration::from_millis(1_200)).await;
     store.reap_expired(&fast_retry(), 100).await.unwrap();
 
@@ -229,7 +232,7 @@ async fn failure_with_retry_reschedules_with_a_delay() {
         .enqueue(NewJob::new(&q, "k", json!({})))
         .await
         .unwrap();
-    let job = store.claim(&q, "w", 1).await.unwrap().remove(0);
+    let job = store.claim(&q, "w", 1, LEASE).await.unwrap().remove(0);
     store
         .fail(
             job.lease().unwrap(),
@@ -245,7 +248,7 @@ async fn failure_with_retry_reschedules_with_a_delay() {
     assert_eq!(job.last_error.as_deref(), Some("503 from upstream"));
     assert!(job.lease_token.is_none());
     assert!(
-        store.claim(&q, "w", 1).await.unwrap().is_empty(),
+        store.claim(&q, "w", 1, LEASE).await.unwrap().is_empty(),
         "not claimable before its retry time"
     );
 }
@@ -258,7 +261,7 @@ async fn a_failure_message_with_nul_characters_is_still_recorded() {
         .enqueue(NewJob::new(&q, "k", json!({})))
         .await
         .unwrap();
-    let job = store.claim(&q, "w", 1).await.unwrap().remove(0);
+    let job = store.claim(&q, "w", 1, LEASE).await.unwrap().remove(0);
     store
         .fail(job.lease().unwrap(), "binary\0body", FailureOutcome::Dead)
         .await
@@ -287,7 +290,7 @@ async fn cancel_only_applies_to_waiting_jobs() {
         .await
         .unwrap()
         .into_job();
-    store.claim(&q, "w", 1).await.unwrap();
+    store.claim(&q, "w", 1, LEASE).await.unwrap();
     assert!(matches!(
         store.cancel(running.id).await,
         Err(CoreError::Conflict(_))
@@ -306,7 +309,7 @@ async fn dead_jobs_can_be_requeued_with_a_fresh_budget() {
         .enqueue(NewJob::new(&q, "k", json!({})))
         .await
         .unwrap();
-    let job = store.claim(&q, "w", 1).await.unwrap().remove(0);
+    let job = store.claim(&q, "w", 1, LEASE).await.unwrap().remove(0);
     store
         .fail(job.lease().unwrap(), "bad payload", FailureOutcome::Dead)
         .await
@@ -380,7 +383,7 @@ async fn delays_are_measured_by_the_database_clock() {
         ])
         .await
         .unwrap();
-    let claimed = store.claim(&q, "w", 10).await.unwrap();
+    let claimed = store.claim(&q, "w", 10, LEASE).await.unwrap();
     assert_eq!(claimed.len(), 1, "only the undelayed batch job is ready");
 }
 
@@ -418,7 +421,7 @@ async fn futures_finished(store: &conveyor_postgres::PgJobStore, q: &str) -> [uu
     for _ in 0..2 {
         store.enqueue(NewJob::new(q, "k", json!({}))).await.unwrap();
     }
-    let mut claimed = store.claim(q, "w", 2).await.unwrap();
+    let mut claimed = store.claim(q, "w", 2, LEASE).await.unwrap();
     let dead = claimed.pop().unwrap();
     let done = claimed.pop().unwrap();
     store.complete(done.lease().unwrap()).await.unwrap();

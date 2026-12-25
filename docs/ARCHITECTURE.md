@@ -120,11 +120,11 @@ sequenceDiagram
     participant W as Worker claim loop
     participant T as Handler task
     participant P as Postgres
-    W->>P: WITH next AS (SELECT id … ORDER BY priority DESC, run_at, id<br/>LIMIT free_slots FOR UPDATE SKIP LOCKED)<br/>UPDATE … SET state='running', lease_token=gen_random_uuid(),<br/>lease_expires_at=now()+timeout RETURNING *
+    W->>P: WITH next AS (SELECT id … ORDER BY priority DESC, run_at, id<br/>LIMIT free_slots FOR UPDATE SKIP LOCKED)<br/>UPDATE … SET state='running', lease_token=gen_random_uuid(),<br/>lease_expires_at=now()+lease RETURNING *
     P-->>W: jobs (each with its lease token)
     W->>T: spawn handler(job)
-    loop every timeout/3
-        T->>P: UPDATE … SET lease_expires_at = now()+timeout<br/>WHERE id=$1 AND lease_token=$2 AND state='running'
+    loop every lease/3 (lease defaults to 10 s)
+        T->>P: UPDATE … SET lease_expires_at = now()+lease<br/>WHERE id=$1 AND lease_token=$2 AND state='running'
     end
     T->>P: UPDATE … SET state='succeeded'<br/>WHERE id=$1 AND lease_token=$2 AND state='running'
     Note over T,P: 0 rows updated → LeaseLost: another worker owns the job; drop the result
@@ -232,10 +232,11 @@ Postgres stops receiving traffic.
 
 | Failure | What happens |
 |---|---|
-| Worker process crashes mid-job | Lease expires after `timeout_secs`; reaper sets the job back to `available` with backoff; another worker runs it (attempt + 1) |
+| Worker process crashes mid-job | Lease expires within the worker's lease (10 s by default), whatever the job's `timeout_secs`; reaper sets the job back to `available` with backoff; another worker runs it (attempt + 1) |
 | Worker pauses past its lease, then resumes | Its heartbeat/complete returns `LeaseLost`; it drops its result. The new owner's result stands |
 | Handler panics | Caught as a task `JoinError`; recorded as a retryable failure |
 | Handler hangs | Aborted at `timeout_secs`; retryable failure |
+| Heartbeats keep failing (database slow or unreachable) | The worker abandons the attempt once its lease would have expired, since the reaper may already have handed the job to another worker |
 | Pod gets SIGTERM (deploy, scale-down) | Stops claiming, drains in-flight jobs for 25 s, exits. Jobs still running are retried after lease expiry |
 | Postgres unreachable | Claim loop backs off (100 ms → 5 s); API returns 503 `unavailable`; readiness fails; liveness stays green |
 | NOTIFY connection drops | Listener reconnects with backoff and wakes workers once; poll interval is the fallback |

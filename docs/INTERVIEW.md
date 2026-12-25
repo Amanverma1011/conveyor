@@ -40,8 +40,9 @@ claimers get 16 disjoint batches in parallel. Plain `FOR UPDATE` would serialize
 Its lease (`lease_expires_at`) stops being extended. The reaper, running in every API
 pod, finds running jobs with expired leases (`FOR UPDATE SKIP LOCKED` again), and
 sets them back to available with backoff, or to dead if out of attempts. Worst-case
-detection time is `timeout_secs`; that is the trade-off for not holding a DB
-transaction open per job (ADR-004).
+detection time is the lease (10 s by default, renewed every ~3 s), not the job's
+`timeout_secs` (ADR-004, ADR-015). *Proof:* test
+`a_crashed_workers_job_is_retried_within_seconds`.
 
 ### 3. What is a fencing token and why do you need it?
 Worker A claims a job, then freezes (a long GC pause, a VM migration, a network

@@ -11,6 +11,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::handler::{HandlerFn, HandlerResult, Handlers, JobContext, JobError};
 
+/// Shortest lease accepted. Heartbeats go out every third of the lease, so shorter
+/// leases mostly measure network jitter.
+const MIN_LEASE: Duration = Duration::from_secs(1);
+
 #[derive(Debug, Clone)]
 pub struct WorkerConfig {
     pub queue: String,
@@ -21,6 +25,10 @@ pub struct WorkerConfig {
     pub concurrency: usize,
     /// Most jobs taken in one claim query.
     pub claim_batch: u32,
+    /// How long a claimed job stays leased without a heartbeat. Heartbeats renew it
+    /// every third of this, so a crashed worker's jobs are retried this long after
+    /// the crash. Independent of each job's `timeout_secs`, which bounds the run.
+    pub lease: Duration,
     /// Fallback poll when no NOTIFY arrives.
     pub poll_interval: Duration,
     /// How long shutdown waits for in-flight jobs before abandoning them.
@@ -36,6 +44,11 @@ impl WorkerConfig {
                 "worker concurrency must be at least 1",
             ));
         }
+        if self.lease < MIN_LEASE {
+            return Err(CoreError::validation(format!(
+                "worker lease must be at least {MIN_LEASE:?}"
+            )));
+        }
         if self.claim_batch == 0 {
             return Err(CoreError::validation(
                 "worker claim batch must be at least 1",
@@ -50,6 +63,7 @@ impl WorkerConfig {
             worker_id: worker_id.into(),
             concurrency: 16,
             claim_batch: 16,
+            lease: Duration::from_secs(10),
             poll_interval: Duration::from_secs(1),
             shutdown_grace: Duration::from_secs(25),
             retry: RetryPolicy::default(),
@@ -123,7 +137,7 @@ impl<S: JobStore> Worker<S> {
                 .min(config.claim_batch);
             match self
                 .store
-                .claim(&config.queue, &config.worker_id, want)
+                .claim(&config.queue, &config.worker_id, want, config.lease)
                 .await
             {
                 Ok(jobs) if jobs.is_empty() => {
@@ -141,6 +155,7 @@ impl<S: JobStore> Worker<S> {
                             Arc::clone(&self.store),
                             Arc::clone(&self.handlers),
                             config.retry,
+                            config.lease,
                             job,
                         ));
                     }
@@ -178,6 +193,7 @@ async fn execute<S: JobStore>(
     store: Arc<S>,
     handlers: Arc<Handlers>,
     retry: RetryPolicy,
+    lease_for: Duration,
     job: Job,
 ) {
     let Some(lease) = job.lease() else {
@@ -202,7 +218,7 @@ async fn execute<S: JobStore>(
 
     let clock = Instant::now();
     let attempt = match handler {
-        Some(handler) => run_with_lease(store.as_ref(), handler, &job, lease).await,
+        Some(handler) => run_with_lease(store.as_ref(), handler, &job, lease, lease_for).await,
         // retryable, not permanent: during a rolling deploy an old worker can claim a
         // kind only the new release knows, and the job must survive until a new
         // worker takes it.
@@ -259,6 +275,7 @@ async fn run_with_lease<S: JobStore>(
     handler: HandlerFn,
     job: &Job,
     lease: Lease,
+    lease_for: Duration,
 ) -> Attempt {
     let timeout = job.timeout();
     let mut task = AbortOnDrop(tokio::spawn(handler.as_ref()(JobContext {
@@ -274,7 +291,7 @@ async fn run_with_lease<S: JobStore>(
             task.abort();
             Attempt::Finished(Err(JobError::retryable(format!("timed out after {}s", timeout.as_secs()))))
         }
-        end = keep_lease(store, lease, timeout) => {
+        end = keep_lease(store, lease, lease_for) => {
             task.abort();
             match end {
                 LeaseEnd::Lost => tracing::warn!(job_id = %job.id, "lease lost while running; abandoning this attempt"),
@@ -304,7 +321,7 @@ async fn keep_lease<S: JobStore>(store: &S, lease: Lease, lease_for: Duration) -
         tokio::time::sleep(every).await;
         let left = lease_for.saturating_sub(renewed.elapsed());
         let sent = Instant::now();
-        match tokio::time::timeout(left, store.heartbeat(lease)).await {
+        match tokio::time::timeout(left, store.heartbeat(lease, lease_for)).await {
             Ok(Ok(())) => renewed = sent,
             Ok(Err(CoreError::LeaseLost)) => return LeaseEnd::Lost,
             Ok(Err(error)) => {

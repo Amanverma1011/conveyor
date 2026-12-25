@@ -32,16 +32,25 @@ pub trait JobStore: Send + Sync + 'static {
     fn list(&self, filter: ListFilter) -> impl Future<Output = Result<Vec<Job>>> + Send;
 
     /// Atomically takes up to `limit` ready jobs from `queue`, highest priority and
-    /// oldest `run_at` first, and leases them to `worker_id`.
+    /// oldest `run_at` first, and leases them to `worker_id` for `lease_for`.
+    ///
+    /// The lease is how long a silent worker keeps the job, not how long the job
+    /// may run: a short lease renewed by heartbeats lets a crashed worker's jobs be
+    /// retried within seconds, while `timeout_secs` still bounds the run.
     fn claim(
         &self,
         queue: &str,
         worker_id: &str,
         limit: u32,
+        lease_for: Duration,
     ) -> impl Future<Output = Result<Vec<Job>>> + Send;
 
-    /// Extends the lease by the job's timeout.
-    fn heartbeat(&self, lease: Lease) -> impl Future<Output = Result<()>> + Send;
+    /// Renews the lease to expire `lease_for` from now.
+    fn heartbeat(
+        &self,
+        lease: Lease,
+        lease_for: Duration,
+    ) -> impl Future<Output = Result<()>> + Send;
 
     fn complete(&self, lease: Lease) -> impl Future<Output = Result<()>> + Send;
 

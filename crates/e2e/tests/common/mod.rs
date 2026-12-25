@@ -29,6 +29,9 @@ pub fn queue() -> String {
     format!("test-{}", Uuid::new_v4().simple())
 }
 
+/// Lease used by tests that do not care about expiry.
+pub const LEASE: Duration = Duration::from_secs(30);
+
 /// Tiny backoff so retry tests finish in milliseconds.
 pub fn fast_retry() -> RetryPolicy {
     RetryPolicy {

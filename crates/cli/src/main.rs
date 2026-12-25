@@ -100,6 +100,7 @@ async fn work(pool: sqlx::PgPool, args: WorkArgs) -> anyhow::Result<()> {
     let config = WorkerConfig {
         concurrency: args.concurrency,
         claim_batch: args.claim_batch,
+        lease: Duration::from_secs(args.lease_secs),
         shutdown_grace: Duration::from_secs(args.shutdown_grace_secs),
         ..WorkerConfig::new(&args.queue, args.worker_id())
     };
