@@ -56,6 +56,16 @@ curl -X POST localhost:8080/v1/jobs -H 'content-type: application/json' \
 
 Watch it retry in the worker log, then `GET /v1/jobs/{id}`.
 
+## Container image
+
+```bash
+cargo docker-build                                   # conveyor:<commit> and conveyor:latest
+cargo docker-push --image ghcr.io/OWNER/conveyor     # build, then push both tags
+```
+
+Both are cargo aliases (`.cargo/config.toml`) for the `xtask` crate, so they work
+on Windows without make. They need Docker.
+
 ## Benchmark
 
 ```bash

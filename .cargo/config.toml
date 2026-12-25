@@ -1,0 +1,6 @@
+# Repository tasks live in the xtask crate, so they run anywhere cargo does
+# (Windows included) without make or shell scripts.
+[alias]
+xtask = "run --quiet --package xtask --"
+docker-build = "run --quiet --package xtask -- docker-build"
+docker-push = "run --quiet --package xtask -- docker-push"
