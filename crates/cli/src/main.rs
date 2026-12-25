@@ -1,6 +1,6 @@
 //! `conveyor` binary: one image, one subcommand per role.
 //!
-//! * `migrate` applies schema migrations (a Kubernetes Job runs this before rollout)
+//! * `migrate` applies schema migrations (an init container of the API pod runs it)
 //! * `serve`   runs the HTTP API and the maintenance loop
 //! * `work`    runs a worker for one queue
 //! * `bench`   measures throughput and pickup latency against a real database

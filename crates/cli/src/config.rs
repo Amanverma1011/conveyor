@@ -131,7 +131,8 @@ pub struct ServeArgs {
     #[arg(long, env = "CONVEYOR_DEAD_RETENTION_HOURS")]
     pub dead_retention_hours: Option<u64>,
 
-    /// Apply migrations on startup (handy locally; in Kubernetes a Job does it).
+    /// Apply migrations on startup (handy locally; in Kubernetes the API pod's
+    /// init container runs `migrate`).
     #[arg(long, env = "CONVEYOR_MIGRATE_ON_START")]
     pub migrate: bool,
 }
