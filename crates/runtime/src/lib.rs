@@ -3,6 +3,7 @@
 //! old rows. Both are generic over [`conveyor_core::JobStore`], so they can run
 //! against any adapter.
 
+mod attempt;
 mod handler;
 pub mod maintenance;
 mod worker;

@@ -1,15 +1,13 @@
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use conveyor_core::{CoreError, FailureOutcome, Job, JobStore, Lease, RetryPolicy, decide_failure};
+use conveyor_core::{CoreError, JobStore, RetryPolicy};
 use tokio::sync::Notify;
-use tokio::task::{JoinError, JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::handler::{HandlerFn, HandlerResult, Handlers, JobContext, JobError};
+use crate::attempt::execute;
+use crate::handler::Handlers;
 
 /// Shortest lease accepted. Heartbeats go out every third of the lease, so shorter
 /// leases mostly measure network jitter.
@@ -83,10 +81,19 @@ pub struct Worker<S> {
     wake: Arc<Notify>,
 }
 
-/// What happened to one attempt, after the handler returned.
-enum Attempt {
-    Finished(HandlerResult),
-    LeaseLost,
+const MIN_DB_BACKOFF: Duration = Duration::from_millis(100);
+const MAX_DB_BACKOFF: Duration = Duration::from_secs(5);
+
+/// What the claim loop waits for before its next claim.
+enum Next {
+    /// Every slot is busy: wait for a job to finish.
+    SlotFree,
+    /// Jobs were claimed: claim again at once if slots remain.
+    Claimed,
+    /// The queue is empty: wait for NOTIFY or the poll interval.
+    Idle,
+    /// The claim failed: wait this long.
+    Backoff(Duration),
 }
 
 impl<S: JobStore> Worker<S> {
@@ -116,61 +123,80 @@ impl<S: JobStore> Worker<S> {
     pub async fn run(self, shutdown: CancellationToken) {
         let config = &self.config;
         let mut in_flight: JoinSet<()> = JoinSet::new();
-        let mut db_backoff = Duration::from_millis(100);
+        let mut db_backoff = MIN_DB_BACKOFF;
         tracing::info!(queue = %config.queue, worker = %config.worker_id, concurrency = config.concurrency, "worker started");
 
         while !shutdown.is_cancelled() {
             while in_flight.try_join_next().is_some() {}
             metrics::gauge!("conveyor_worker_in_flight", "queue" => config.queue.clone())
                 .set(in_flight.len() as f64);
-
-            let free = config.concurrency - in_flight.len();
-            if free == 0 {
-                tokio::select! {
-                    () = shutdown.cancelled() => break,
-                    _ = in_flight.join_next() => continue,
-                }
-            }
-
-            let want = u32::try_from(free)
-                .unwrap_or(u32::MAX)
-                .min(config.claim_batch);
-            match self
-                .store
-                .claim(&config.queue, &config.worker_id, want, config.lease)
-                .await
-            {
-                Ok(jobs) if jobs.is_empty() => {
-                    db_backoff = Duration::from_millis(100);
-                    tokio::select! {
-                        () = shutdown.cancelled() => break,
-                        () = self.wake.notified() => {}
-                        () = tokio::time::sleep(config.poll_interval) => {}
-                    }
-                }
-                Ok(jobs) => {
-                    db_backoff = Duration::from_millis(100);
-                    for job in jobs {
-                        in_flight.spawn(execute(
-                            Arc::clone(&self.store),
-                            Arc::clone(&self.handlers),
-                            config.retry,
-                            config.lease,
-                            job,
-                        ));
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(%error, ?db_backoff, "claim failed; backing off");
-                    tokio::select! {
-                        () = shutdown.cancelled() => break,
-                        () = tokio::time::sleep(db_backoff) => {}
-                    }
-                    db_backoff = (db_backoff * 2).min(Duration::from_secs(5));
-                }
+            let next = self.claim_into(&mut in_flight, &mut db_backoff).await;
+            let stop = match next {
+                Next::Claimed => false,
+                Next::SlotFree => tokio::select! {
+                    () = shutdown.cancelled() => true,
+                    _ = in_flight.join_next() => false,
+                },
+                Next::Idle => tokio::select! {
+                    () = shutdown.cancelled() => true,
+                    () = self.wake.notified() => false,
+                    () = tokio::time::sleep(config.poll_interval) => false,
+                },
+                Next::Backoff(delay) => tokio::select! {
+                    () = shutdown.cancelled() => true,
+                    () = tokio::time::sleep(delay) => false,
+                },
+            };
+            if stop {
+                break;
             }
         }
+        self.drain(in_flight).await;
+    }
 
+    /// Claims as many jobs as there are free slots (at most one batch) and starts
+    /// them.
+    async fn claim_into(&self, in_flight: &mut JoinSet<()>, db_backoff: &mut Duration) -> Next {
+        let config = &self.config;
+        let free = config.concurrency - in_flight.len();
+        if free == 0 {
+            return Next::SlotFree;
+        }
+        let want =
+            u32::try_from(free).map_or(config.claim_batch, |free| free.min(config.claim_batch));
+        match self
+            .store
+            .claim(&config.queue, &config.worker_id, want, config.lease)
+            .await
+        {
+            Ok(jobs) => {
+                *db_backoff = MIN_DB_BACKOFF;
+                if jobs.is_empty() {
+                    return Next::Idle;
+                }
+                for job in jobs {
+                    in_flight.spawn(execute(
+                        Arc::clone(&self.store),
+                        Arc::clone(&self.handlers),
+                        config.retry,
+                        config.lease,
+                        job,
+                    ));
+                }
+                Next::Claimed
+            }
+            Err(error) => {
+                let delay = *db_backoff;
+                tracing::warn!(%error, backoff = ?delay, "claim failed; backing off");
+                *db_backoff = (delay * 2).min(MAX_DB_BACKOFF);
+                Next::Backoff(delay)
+            }
+        }
+    }
+
+    /// Waits up to `shutdown_grace` for in-flight jobs, then aborts the rest.
+    async fn drain(&self, mut in_flight: JoinSet<()>) {
+        let config = &self.config;
         let draining = in_flight.len();
         tracing::info!(draining, grace = ?config.shutdown_grace, "worker stopping; draining in-flight jobs");
         let drained = tokio::time::timeout(config.shutdown_grace, async {
@@ -185,179 +211,6 @@ impl<S: JobStore> Worker<S> {
             in_flight.abort_all();
         }
         tracing::info!(queue = %config.queue, "worker stopped");
-    }
-}
-
-/// Runs one claimed job to a recorded outcome.
-async fn execute<S: JobStore>(
-    store: Arc<S>,
-    handlers: Arc<Handlers>,
-    retry: RetryPolicy,
-    lease_for: Duration,
-    job: Job,
-) {
-    let Some(lease) = job.lease() else {
-        tracing::error!(job_id = %job.id, "claimed job has no lease; skipping");
-        return;
-    };
-    let queue = job.queue.clone();
-    let kind = job.kind.clone();
-    let handler = handlers.get(&kind);
-    // clients choose kinds, so only registered ones become metric labels; anything
-    // else would let a client create unbounded time series
-    let kind_label = if handler.is_some() {
-        kind.clone()
-    } else {
-        "unknown".to_owned()
-    };
-    if let Some(started) = job.started_at {
-        let waited = (started - job.run_at).to_std().unwrap_or_default();
-        metrics::histogram!("conveyor_job_wait_seconds", "queue" => queue.clone())
-            .record(waited.as_secs_f64());
-    }
-
-    let clock = Instant::now();
-    let attempt = match handler {
-        Some(handler) => run_with_lease(store.as_ref(), handler, &job, lease, lease_for).await,
-        // retryable, not permanent: during a rolling deploy an old worker can claim a
-        // kind only the new release knows, and the job must survive until a new
-        // worker takes it.
-        None => Attempt::Finished(Err(JobError::retryable(format!(
-            "no handler registered for kind `{kind}` on this worker"
-        )))),
-    };
-    metrics::histogram!("conveyor_job_duration_seconds", "queue" => queue.clone(), "kind" => kind_label.clone())
-        .record(clock.elapsed().as_secs_f64());
-
-    let (outcome, recorded) = match attempt {
-        Attempt::LeaseLost => ("lease_lost", Ok(())),
-        Attempt::Finished(Ok(())) => ("succeeded", store.complete(lease).await),
-        Attempt::Finished(Err(error)) => {
-            let decision = decide_failure(
-                job.attempt,
-                job.max_attempts,
-                error.kind,
-                &retry,
-                rand::random(),
-            );
-            let label = match decision {
-                FailureOutcome::RetryAfter(_) => "retried",
-                FailureOutcome::Dead => "dead",
-            };
-            tracing::warn!(job_id = %job.id, %kind, attempt = job.attempt, error = %error.message, outcome = label, "job failed");
-            (label, store.fail(lease, &error.message, decision).await)
-        }
-    };
-
-    let outcome = match recorded {
-        Ok(()) => outcome,
-        Err(CoreError::LeaseLost) => {
-            tracing::warn!(job_id = %job.id, "lease lost before the result was saved; another worker owns the job now");
-            "lease_lost"
-        }
-        Err(error) => {
-            // The lease will expire and the reaper will retry the job.
-            tracing::error!(job_id = %job.id, %error, "could not record job outcome");
-            "record_failed"
-        }
-    };
-    metrics::counter!("conveyor_jobs_total", "queue" => queue, "kind" => kind_label, "outcome" => outcome).increment(1);
-}
-
-/// Runs the handler in its own task (so a panic is contained and reported as a
-/// retryable failure), enforces the job timeout, and keeps the lease alive.
-///
-/// The handler, the deadline and the heartbeat loop are separate futures raced in
-/// one `select!`, so a slow heartbeat never delays the timeout or the handler's
-/// result.
-async fn run_with_lease<S: JobStore>(
-    store: &S,
-    handler: HandlerFn,
-    job: &Job,
-    lease: Lease,
-    lease_for: Duration,
-) -> Attempt {
-    let timeout = job.timeout();
-    let mut task = AbortOnDrop(tokio::spawn(handler.as_ref()(JobContext {
-        job: job.clone(),
-    })));
-    tokio::select! {
-        joined = &mut task => Attempt::Finished(match joined {
-            Ok(result) => result,
-            Err(e) if e.is_panic() => Err(JobError::retryable("handler panicked")),
-            Err(_) => Err(JobError::retryable("handler task was cancelled")),
-        }),
-        () = tokio::time::sleep(timeout) => {
-            task.abort();
-            Attempt::Finished(Err(JobError::retryable(format!("timed out after {}s", timeout.as_secs()))))
-        }
-        end = keep_lease(store, lease, lease_for) => {
-            task.abort();
-            match end {
-                LeaseEnd::Lost => tracing::warn!(job_id = %job.id, "lease lost while running; abandoning this attempt"),
-                LeaseEnd::Expired => tracing::warn!(job_id = %job.id, "could not renew the lease before it expired; abandoning this attempt"),
-            }
-            Attempt::LeaseLost
-        }
-    }
-}
-
-/// Why [`keep_lease`] stopped.
-enum LeaseEnd {
-    /// The store says another worker owns the job now.
-    Lost,
-    /// Heartbeats kept failing until the lease ran out. The reaper may hand the job
-    /// to another worker at any moment, so this attempt must stop.
-    Expired,
-}
-
-/// Renews the lease every third of its length until it is lost or cannot be
-/// renewed in time. Only returns when the attempt must be abandoned.
-async fn keep_lease<S: JobStore>(store: &S, lease: Lease, lease_for: Duration) -> LeaseEnd {
-    let every = (lease_for / 3).max(Duration::from_millis(200));
-    // the claim set the lease just before the attempt started
-    let mut renewed = Instant::now();
-    loop {
-        tokio::time::sleep(every).await;
-        let left = lease_for.saturating_sub(renewed.elapsed());
-        let sent = Instant::now();
-        match tokio::time::timeout(left, store.heartbeat(lease, lease_for)).await {
-            Ok(Ok(())) => renewed = sent,
-            Ok(Err(CoreError::LeaseLost)) => return LeaseEnd::Lost,
-            Ok(Err(error)) => {
-                tracing::warn!(job_id = %lease.job_id, %error, "heartbeat failed; will retry");
-            }
-            Err(_) => tracing::warn!(job_id = %lease.job_id, "heartbeat timed out; will retry"),
-        }
-        if renewed.elapsed() >= lease_for {
-            return LeaseEnd::Expired;
-        }
-    }
-}
-
-/// A spawned task that is aborted when this handle is dropped. Dropping a plain
-/// `JoinHandle` detaches the task, so aborting the attempt that owns it (shutdown
-/// grace over) would leave the handler running with no heartbeat while another
-/// worker reruns the job.
-struct AbortOnDrop<T>(JoinHandle<T>);
-
-impl<T> AbortOnDrop<T> {
-    fn abort(&self) {
-        self.0.abort();
-    }
-}
-
-impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-impl<T> Future for AbortOnDrop<T> {
-    type Output = Result<T, JoinError>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.0).poll(cx)
     }
 }
 
