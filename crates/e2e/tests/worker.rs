@@ -41,7 +41,7 @@ async fn many_workers_run_every_job_exactly_once() {
         })
         .collect();
 
-    let total = 1_000;
+    let total: usize = 1_000;
     store
         .enqueue_many(
             (0..total)
@@ -52,7 +52,7 @@ async fn many_workers_run_every_job_exactly_once() {
         .unwrap();
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    while store.stats(&q).await.unwrap().succeeded < total {
+    while store.stats(&q).await.unwrap().succeeded < 1_000 {
         assert!(
             tokio::time::Instant::now() < deadline,
             "workers did not finish in time"
@@ -65,7 +65,7 @@ async fn many_workers_run_every_job_exactly_once() {
     }
 
     let runs = runs.lock().unwrap();
-    assert_eq!(runs.len(), total as usize);
+    assert_eq!(runs.len(), total);
     assert!(runs.values().all(|&n| n == 1), "a job ran more than once");
 }
 

@@ -125,5 +125,5 @@ pub(crate) async fn enqueue_many(pool: &PgPool, jobs: Vec<NewJob>) -> Result<u64
         notify(&mut tx, queue).await?;
     }
     tx.commit().await.map_err(db)?;
-    Ok(inserted as u64)
+    Ok(inserted.unsigned_abs())
 }
