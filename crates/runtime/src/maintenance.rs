@@ -70,10 +70,14 @@ pub async fn run_maintenance<S: JobStore>(
     tracing::info!("maintenance stopped");
 }
 
+/// Most reap batches in one tick, so a flood of expiries cannot keep the loop
+/// from firing cron and exporting gauges; the rest waits for the next tick.
+const MAX_REAP_BATCHES_PER_TICK: u32 = 10;
+
 async fn reap<S: JobStore>(store: &S, config: &MaintenanceConfig) {
-    // Loop while full batches come back, so a burst of expiries (a node died with
-    // 2,000 jobs on it) clears in one tick instead of four.
-    loop {
+    // loop while full batches come back, so a burst of expiries (a node died with
+    // 2,000 jobs on it) clears in one tick instead of four
+    for _ in 0..MAX_REAP_BATCHES_PER_TICK {
         match store.reap_expired(&config.retry, config.reap_batch).await {
             Ok(0) => return,
             Ok(n) => {
