@@ -1,7 +1,58 @@
 //! Command-line and environment configuration. Every flag also reads an environment
 //! variable, which is how Kubernetes passes it (`ConfigMap` and `Secret`).
 
+use std::net::ToSocketAddrs;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use conveyor_core::validate_queue_name;
+
+/// A setting that cannot work, found before the process connects to anything.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("--{flag}: {reason}")]
+    Invalid { flag: &'static str, reason: String },
+    #[error("set --worker-id (CONVEYOR_WORKER_ID): HOSTNAME is not set")]
+    NoWorkerId,
+}
+
+fn invalid(flag: &'static str, reason: impl std::fmt::Display) -> ConfigError {
+    ConfigError::Invalid {
+        flag,
+        reason: reason.to_string(),
+    }
+}
+
+/// Longest retention accepted, in hours (ten years). Bounds the hours-to-seconds
+/// conversion.
+const MAX_RETENTION_HOURS: u64 = 10 * 365 * 24;
+
+/// Accepts what the listener accepts: an address or a resolvable `host:port`.
+fn check_bind(flag: &'static str, bind: &str) -> Result<(), ConfigError> {
+    let mut addrs = bind
+        .to_socket_addrs()
+        .map_err(|e| invalid(flag, format!("`{bind}` is not host:port ({e})")))?;
+    if addrs.next().is_some() {
+        Ok(())
+    } else {
+        Err(invalid(flag, format!("`{bind}` resolves to no address")))
+    }
+}
+
+fn check_hours(flag: &'static str, hours: u64) -> Result<(), ConfigError> {
+    if (1..=MAX_RETENTION_HOURS).contains(&hours) {
+        Ok(())
+    } else {
+        Err(invalid(flag, format!("must be 1..={MAX_RETENTION_HOURS}")))
+    }
+}
+
+fn check_at_least_one(flag: &'static str, value: u64) -> Result<(), ConfigError> {
+    if value == 0 {
+        Err(invalid(flag, "must be at least 1"))
+    } else {
+        Ok(())
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -21,6 +72,18 @@ pub struct Cli {
 
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Cli {
+    /// Checks the settings of the chosen subcommand.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        check_at_least_one("db-max-connections", u64::from(self.db_max_connections))?;
+        match &self.command {
+            Command::Migrate | Command::Bench(_) => Ok(()),
+            Command::Serve(args) => args.validate(),
+            Command::Work(args) => args.validate(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -73,6 +136,26 @@ pub struct ServeArgs {
     pub migrate: bool,
 }
 
+impl ServeArgs {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        check_bind("bind", &self.bind)?;
+        if self.api_token.as_deref().is_some_and(str::is_empty) {
+            return Err(invalid(
+                "api-token",
+                "is set but empty; unset it to disable auth",
+            ));
+        }
+        for queue in &self.observe_queues {
+            validate_queue_name(queue).map_err(|e| invalid("observe-queues", e))?;
+        }
+        check_hours("retention-hours", self.retention_hours)?;
+        if let Some(hours) = self.dead_retention_hours {
+            check_hours("dead-retention-hours", hours)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct WorkArgs {
     #[arg(long, env = "CONVEYOR_QUEUE", default_value = "default")]
@@ -103,17 +186,27 @@ pub struct WorkArgs {
 }
 
 impl WorkArgs {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        validate_queue_name(&self.queue).map_err(|e| invalid("queue", e))?;
+        check_at_least_one("concurrency", self.concurrency as u64)?;
+        check_at_least_one("claim-batch", u64::from(self.claim_batch))?;
+        check_at_least_one("lease-secs", self.lease_secs)?;
+        check_bind("metrics-bind", &self.metrics_bind)?;
+        if self.worker_id.as_deref().is_some_and(str::is_empty) {
+            return Err(invalid("worker-id", "must not be empty"));
+        }
+        self.worker_id().map(|_| ())
+    }
+
     /// `--worker-id`, or the host name plus the process id. Fails if neither is
     /// available: a made-up id would make `locked_by` useless for debugging.
-    pub fn worker_id(&self) -> anyhow::Result<String> {
+    pub fn worker_id(&self) -> Result<String, ConfigError> {
         if let Some(id) = &self.worker_id {
             return Ok(id.clone());
         }
         let host = std::env::var("HOSTNAME")
             .or_else(|_| std::env::var("COMPUTERNAME"))
-            .map_err(|_| {
-                anyhow::anyhow!("set --worker-id (CONVEYOR_WORKER_ID): HOSTNAME is not set")
-            })?;
+            .map_err(|_| ConfigError::NoWorkerId)?;
         Ok(format!("{host}-{}", std::process::id()))
     }
 }
