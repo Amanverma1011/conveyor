@@ -55,6 +55,11 @@ impl NewCronSchedule {
         }
         validate_queue_name(&self.queue)?;
         NewJob::new(&self.queue, &self.kind, self.payload.clone()).validate()?;
+        if self.cron.contains('\0') {
+            return Err(CoreError::validation(
+                "cron must not contain NUL characters",
+            ));
+        }
         let expr = normalize_cron_expr(&self.cron)?;
         next_fire_after(&expr, Utc::now())?;
         Ok(expr)
@@ -196,6 +201,14 @@ mod tests {
         assert!(
             NewCronSchedule {
                 queue: "BAD".into(),
+                ..good.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            NewCronSchedule {
+                payload: serde_json::json!({"a": "\u{0}"}),
                 ..good.clone()
             }
             .validate()

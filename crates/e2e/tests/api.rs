@@ -227,3 +227,22 @@ async fn schedules_and_stats_round_trip() {
     let again = call(&app, "DELETE", &format!("/v1/schedules/{name}"), None, &[]).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn nul_characters_are_rejected_as_bad_requests() {
+    let (app, _) = app().await;
+    let q = queue();
+    let bodies = [
+        json!({ "queue": q, "kind": "k", "payload": { "text": "a\u{0}b" } }),
+        json!({ "queue": q, "kind": "k", "payload": { "a\u{0}b": 1 } }),
+        json!({ "queue": q, "kind": "k", "idempotency_key": "a\u{0}b" }),
+    ];
+    for body in bodies {
+        let reply = call(&app, "POST", "/v1/jobs", Some(body), &[]).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    }
+    let schedule =
+        json!({ "queue": q, "kind": "k", "cron": "* * * * *", "payload": { "x": "\u{0}" } });
+    let reply = call(&app, "PUT", "/v1/schedules/nul-test", Some(schedule), &[]).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+}

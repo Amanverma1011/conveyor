@@ -233,13 +233,23 @@ impl NewJob {
                 limits::TIMEOUT_SECS_RANGE
             )));
         }
-        if let Some(key) = &self.idempotency_key
-            && (key.is_empty() || key.len() > limits::MAX_IDEMPOTENCY_KEY_LEN)
-        {
-            return Err(CoreError::validation(format!(
-                "idempotency_key must be 1..={} bytes",
-                limits::MAX_IDEMPOTENCY_KEY_LEN
-            )));
+        if let Some(key) = &self.idempotency_key {
+            if key.is_empty() || key.len() > limits::MAX_IDEMPOTENCY_KEY_LEN {
+                return Err(CoreError::validation(format!(
+                    "idempotency_key must be 1..={} bytes",
+                    limits::MAX_IDEMPOTENCY_KEY_LEN
+                )));
+            }
+            if key.contains('\0') {
+                return Err(CoreError::validation(
+                    "idempotency_key must not contain NUL characters",
+                ));
+            }
+        }
+        if json_contains_nul(&self.payload) {
+            return Err(CoreError::validation(
+                "payload must not contain NUL characters (\\u0000) in strings or keys",
+            ));
         }
         let payload_len = serde_json::to_vec(&self.payload).map_or(usize::MAX, |bytes| bytes.len());
         if payload_len > limits::MAX_PAYLOAD_BYTES {
@@ -250,6 +260,26 @@ impl NewJob {
         }
         Ok(())
     }
+}
+
+/// Postgres `jsonb` and `text` cannot store U+0000, so it is rejected up front
+/// instead of failing in SQL, where it would look like an outage.
+fn json_contains_nul(value: &serde_json::Value) -> bool {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            serde_json::Value::String(s) if s.contains('\0') => return true,
+            serde_json::Value::Array(items) => pending.extend(items),
+            serde_json::Value::Object(map) => {
+                if map.keys().any(|key| key.contains('\0')) {
+                    return true;
+                }
+                pending.extend(map.values());
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Queue names are used in metrics labels and NOTIFY payloads, so they are kept to
@@ -372,6 +402,17 @@ mod tests {
     #[test]
     fn rejects_empty_idempotency_key() {
         assert!(valid().idempotency_key("").validate().is_err());
+    }
+
+    #[test]
+    fn rejects_nul_characters() {
+        assert!(valid().idempotency_key("a\0b").validate().is_err());
+        let nested = NewJob::new("q", "k", json!({"a": [1, {"b": "x\u{0}y"}]}));
+        assert!(nested.validate().is_err());
+        let key = NewJob::new("q", "k", json!({"bad\u{0}key": 1}));
+        assert!(key.validate().is_err());
+        let fine = NewJob::new("q", "k", json!({"a": [1, {"b": "xy"}]}));
+        assert!(fine.validate().is_ok());
     }
 
     #[test]
