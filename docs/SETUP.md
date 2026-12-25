@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Rust (stable, 1.85+): https://rustup.rs
+- Rust (stable, 1.94+): https://rustup.rs
 - PostgreSQL 14+ (any of: Docker, a local install, or a free Neon/Supabase database)
 - Optional: Docker (for `docker compose`), `kind` + `kubectl` (for Kubernetes)
 
