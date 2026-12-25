@@ -23,7 +23,7 @@ pub fn spawn_wakeup_listener(pool: PgPool, queue: String, wake: Arc<Notify>) -> 
                 Ok(()) => return,
                 Err(error) => {
                     tracing::warn!(%error, ?backoff, "NOTIFY listener failed; reconnecting");
-                    // Wake workers once so nothing waits a full poll interval for a
+                    // wake workers once so nothing waits a full poll interval for a
                     // notification we may have missed.
                     wake.notify_one();
                     tokio::time::sleep(backoff).await;

@@ -40,7 +40,7 @@ pub struct AppState<S> {
     pub render_metrics: Option<RenderMetrics>,
 }
 
-// Manual impl: `#[derive(Clone)]` would demand `S: Clone`, but only the Arc is cloned.
+// manual impl: `#[derive(Clone)]` would demand `S: Clone`, but only the Arc is cloned.
 impl<S> Clone for AppState<S> {
     fn clone(&self) -> Self {
         Self {

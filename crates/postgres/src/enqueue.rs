@@ -52,7 +52,7 @@ pub(crate) async fn enqueue(pool: &PgPool, job: NewJob) -> Result<EnqueueOutcome
         return Ok(EnqueueOutcome::Created(created));
     }
 
-    // The insert hit the idempotency index. If a concurrent insert of the same
+    // the insert hit the idempotency index. If a concurrent insert of the same
     // key was in flight, Postgres made us wait for it to commit, so the winner
     // is visible to this next statement.
     let existing: Option<JobRow> =
@@ -94,7 +94,7 @@ pub(crate) async fn enqueue_many(pool: &PgPool, jobs: Vec<NewJob>) -> Result<u64
     let delays: Vec<Option<f64>> = jobs.iter().map(|j| j.delay.map(secs)).collect();
 
     let mut tx = pool.begin().await.map_err(db)?;
-    // One round trip for the whole batch: arrays are unnested server-side. The
+    // one round trip for the whole batch: arrays are unnested server-side. The
     // database clock decides which queues have a job ready now.
     let (inserted, wake): (i64, Vec<String>) = sqlx::query_as(
         r"

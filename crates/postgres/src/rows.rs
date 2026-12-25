@@ -84,7 +84,7 @@ pub(crate) struct ScheduleRow {
 
 impl From<ScheduleRow> for CronSchedule {
     fn from(row: ScheduleRow) -> Self {
-        // Legacy rows have no source expression; the stored form is all there is.
+        // legacy rows have no source expression; the stored form is all there is.
         let cron = match row.cron_source {
             Some(source) => source,
             None => row.cron,

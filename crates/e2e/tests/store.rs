@@ -120,7 +120,7 @@ async fn claims_follow_priority_then_age() {
         .collect();
     assert_eq!(order, vec![urgent.id, old.id, new.id, low.id]);
 
-    // One at a time must give the same order.
+    // one at a time must give the same order.
     let q2 = queue();
     let a = store
         .enqueue(NewJob::new(&q2, "k", json!({})))

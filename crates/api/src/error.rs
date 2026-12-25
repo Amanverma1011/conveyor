@@ -50,7 +50,7 @@ impl From<CoreError> for ApiError {
                 message: error.to_string(),
             },
             CoreError::Store(source) => {
-                // Log the cause, return a generic message: database errors can carry
+                // log the cause, return a generic message: database errors can carry
                 // table names, constraint names and values.
                 tracing::error!(error = %source, "storage error");
                 Self {

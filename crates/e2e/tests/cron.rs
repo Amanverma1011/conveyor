@@ -155,7 +155,7 @@ async fn cron_tick_fires_exactly_once_across_concurrent_schedulers() {
         .unwrap();
     make_schedule_due(&store, &name).await;
 
-    // Eight replicas run their maintenance tick at the same moment.
+    // eight replicas run their maintenance tick at the same moment.
     let ticks = (0..8).map(|_| {
         let store = Arc::clone(&store);
         tokio::spawn(async move { store.enqueue_due_cron(100).await.unwrap() })

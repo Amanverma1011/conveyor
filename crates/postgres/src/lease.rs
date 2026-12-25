@@ -165,7 +165,7 @@ pub(crate) async fn fail(
 
 pub(crate) async fn reap_expired(pool: &PgPool, policy: &RetryPolicy, limit: u32) -> Result<u64> {
     let mut tx = pool.begin().await.map_err(db)?;
-    // Lock the expired rows so two reapers (one per API replica) never process
+    // lock the expired rows so two reapers (one per API replica) never process
     // the same job. A worker that comes back late is fenced by the cleared token.
     let expired: Vec<(Uuid, i32, i32)> = sqlx::query_as(
         r"

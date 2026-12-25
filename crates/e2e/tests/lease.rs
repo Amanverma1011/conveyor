@@ -42,7 +42,7 @@ async fn expired_lease_is_reaped_and_the_stale_worker_is_fenced() {
         .into_job()
         .id;
 
-    // Worker A claims with a 1 s lease, then stalls (GC pause, network partition)
+    // worker A claims with a 1 s lease, then stalls (GC pause, network partition)
     // past it. The job's 300 s timeout does not matter: the lease does.
     let a = store
         .claim(&q, "worker-a", 1, SHORT_LEASE)
@@ -55,7 +55,7 @@ async fn expired_lease_is_reaped_and_the_stale_worker_is_fenced() {
     reap_until(&store, id, JobState::Available).await;
     tokio::time::sleep(Duration::from_millis(50)).await; // past the tiny backoff
 
-    // Worker B takes the job over with a new token.
+    // worker B takes the job over with a new token.
     let b = store
         .claim(&q, "worker-b", 1, LEASE)
         .await

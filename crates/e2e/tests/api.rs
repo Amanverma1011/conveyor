@@ -117,7 +117,7 @@ async fn requests_without_the_token_are_rejected() {
         StatusCode::UNAUTHORIZED
     );
 
-    // Probes stay open so Kubernetes does not need the token.
+    // probes stay open so Kubernetes does not need the token.
     let health = Request::builder()
         .uri("/healthz")
         .body(Body::empty())

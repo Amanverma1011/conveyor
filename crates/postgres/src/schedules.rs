@@ -15,7 +15,7 @@ pub(crate) async fn fire_schedule(
     schedule: &ScheduleRow,
     now: DateTime<Utc>,
 ) -> Result<bool> {
-    // Two guards against double fires: the row lock taken by the caller, and an
+    // two guards against double fires: the row lock taken by the caller, and an
     // idempotency key derived from the tick, in case a tick is ever retried.
     let tick = schedule.next_run_at;
     let job = NewJob::new(&schedule.queue, &schedule.kind, schedule.payload.clone())
@@ -24,7 +24,7 @@ pub(crate) async fn fire_schedule(
     if fired {
         notify(tx, &schedule.queue).await?;
     }
-    // Missed ticks (all replicas down for an hour) fire once, not 60 times.
+    // missed ticks (all replicas down for an hour) fire once, not 60 times.
     let next = next_fire_after(&schedule.cron, tick.max(now))?;
     sqlx::query(
         "update cron_schedules set next_run_at = $2, last_enqueued_at = now() where name = $1",
