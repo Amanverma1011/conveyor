@@ -271,6 +271,43 @@ async fn shutdown_waits_for_in_flight_jobs() {
     }
 }
 
+#[tokio::test]
+async fn handlers_are_stopped_when_the_shutdown_grace_runs_out() {
+    let store = Arc::new(store().await);
+    let q = queue();
+    let shutdown = CancellationToken::new();
+    let started = Arc::new(AtomicU32::new(0));
+    let finished = Arc::new(AtomicU32::new(0));
+    let (s, f) = (Arc::clone(&started), Arc::clone(&finished));
+    let handlers = Handlers::new().register("slow", move |_| {
+        let (s, f) = (Arc::clone(&s), Arc::clone(&f));
+        async move {
+            s.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            f.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    let config = WorkerConfig {
+        shutdown_grace: Duration::from_millis(50),
+        ..config(&q, "w")
+    };
+    let worker = start(&store, handlers, config, &shutdown);
+
+    futures_ids(&store, &q, 1).await;
+    while started.load(Ordering::SeqCst) < 1 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    shutdown.cancel();
+    worker.await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        0,
+        "an abandoned handler kept running after shutdown"
+    );
+}
+
 async fn futures_ids(store: &PgJobStore, q: &str, n: usize) -> Vec<Uuid> {
     let mut ids = Vec::new();
     for _ in 0..n {

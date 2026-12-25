@@ -1,9 +1,12 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use conveyor_core::{CoreError, FailureOutcome, Job, JobStore, Lease, RetryPolicy, decide_failure};
 use tokio::sync::Notify;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::handler::{HandlerFn, HandlerResult, Handlers, JobContext, JobError};
@@ -246,7 +249,9 @@ async fn run_with_lease<S: JobStore>(
     lease: Lease,
 ) -> Attempt {
     let timeout = job.timeout();
-    let mut task = tokio::spawn(handler.as_ref()(JobContext { job: job.clone() }));
+    let mut task = AbortOnDrop(tokio::spawn(handler.as_ref()(JobContext {
+        job: job.clone(),
+    })));
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
     let mut heartbeat = tokio::time::interval((timeout / 3).max(Duration::from_millis(200)));
@@ -276,6 +281,32 @@ async fn run_with_lease<S: JobStore>(
                 Err(error) => tracing::warn!(job_id = %job.id, %error, "heartbeat failed; will retry"),
             },
         }
+    }
+}
+
+/// A spawned task that is aborted when this handle is dropped. Dropping a plain
+/// `JoinHandle` detaches the task, so aborting the attempt that owns it (shutdown
+/// grace over) would leave the handler running with no heartbeat while another
+/// worker reruns the job.
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> AbortOnDrop<T> {
+    fn abort(&self) {
+        self.0.abort();
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl<T> Future for AbortOnDrop<T> {
+    type Output = Result<T, JoinError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0).poll(cx)
     }
 }
 
