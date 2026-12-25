@@ -7,7 +7,7 @@ use conveyor_core::{JobStore, NewCronSchedule};
 use serde_json::json;
 use uuid::Uuid;
 
-use common::{queue, store};
+use common::{make_schedule_due, queue, store};
 
 fn schedule(cron: &str) -> NewCronSchedule {
     NewCronSchedule {
@@ -58,4 +58,40 @@ async fn legacy_rows_show_their_stored_expression() {
     let legacy = listed.iter().find(|s| s.name == name).unwrap();
     assert_eq!(legacy.cron, "0 0 9 * * 1-5");
     store.delete_schedule(&name).await.unwrap();
+}
+
+#[tokio::test]
+async fn re_saving_an_unchanged_schedule_keeps_a_due_tick() {
+    let store = store().await;
+    let new = schedule("0 2 * * *");
+    store.upsert_schedule(new.clone()).await.unwrap();
+    make_schedule_due(&store, &new.name).await;
+
+    let again = store.upsert_schedule(new.clone()).await.unwrap();
+    assert!(
+        again.next_run_at <= chrono::Utc::now(),
+        "the due tick was dropped"
+    );
+    assert!(store.enqueue_due_cron(1_000).await.unwrap() >= 1);
+    let jobs = store
+        .list(conveyor_core::ListFilter {
+            queue: Some(new.queue.clone()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+
+    make_schedule_due(&store, &new.name).await;
+    let changed = NewCronSchedule {
+        cron: "0 3 * * *".into(),
+        ..new.clone()
+    };
+    let changed = store.upsert_schedule(changed).await.unwrap();
+    assert!(
+        changed.next_run_at > chrono::Utc::now(),
+        "a new cron recomputes the next run"
+    );
+    store.delete_schedule(&new.name).await.unwrap();
 }

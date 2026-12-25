@@ -527,7 +527,13 @@ impl JobStore for PgJobStore {
             on conflict (name) do update
                set queue = excluded.queue, kind = excluded.kind, payload = excluded.payload,
                    cron = excluded.cron, cron_source = excluded.cron_source, enabled = excluded.enabled,
-                   next_run_at = excluded.next_run_at, updated_at = now()
+                   -- an unchanged re-save (deploy scripts) keeps a due tick due
+                   next_run_at = case
+                       when cron_schedules.cron = excluded.cron and cron_schedules.enabled = excluded.enabled
+                       then cron_schedules.next_run_at
+                       else excluded.next_run_at
+                   end,
+                   updated_at = now()
             returning name, queue, kind, payload, cron, cron_source, enabled, next_run_at, last_enqueued_at
             ",
         )
