@@ -46,6 +46,18 @@ pub trait JobStore: Send + Sync + 'static {
         lease_for: Duration,
     ) -> impl Future<Output = Result<Vec<Job>>> + Send;
 
+    /// Like [`JobStore::claim`], but only jobs whose kind is in `kinds`. For
+    /// workers that announce what they can run (WebSocket workers), so a job is
+    /// never leased to a worker that cannot run it.
+    fn claim_kinds(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        limit: u32,
+        lease_for: Duration,
+        kinds: &[String],
+    ) -> impl Future<Output = Result<Vec<Job>>> + Send;
+
     /// Renews the lease to expire `lease_for` from now.
     fn heartbeat(
         &self,

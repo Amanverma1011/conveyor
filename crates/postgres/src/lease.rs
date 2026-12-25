@@ -38,6 +38,7 @@ pub(crate) async fn claim(
     worker_id: &str,
     limit: u32,
     lease_for: Duration,
+    kinds: Option<&[String]>,
 ) -> Result<Vec<Job>> {
     if limit == 0 {
         return Ok(Vec::new());
@@ -51,6 +52,9 @@ pub(crate) async fn claim(
         with next as (
             select id from jobs
             where queue = $1 and state = 'available' and run_at <= now()
+              -- the kind filter is applied to rows the claim index returns; kind
+              -- is not in the index, so a queue full of other kinds is skipped over
+              and ($5::text[] is null or kind = any($5))
             order by priority desc, run_at, id
             limit $2
             for update skip locked
@@ -71,6 +75,7 @@ pub(crate) async fn claim(
     .bind(i64::from(limit))
     .bind(worker_id)
     .bind(secs(lease_for))
+    .bind(kinds)
     .fetch_all(pool)
     .await
     .map_err(db)?;

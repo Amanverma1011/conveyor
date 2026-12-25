@@ -180,3 +180,22 @@ async fn invalid_input_never_reaches_the_database() {
         .await;
     assert!(matches!(result, Err(CoreError::Validation(_))));
 }
+
+#[tokio::test]
+async fn claim_kinds_leases_only_the_named_kinds() {
+    let store = store().await;
+    let q = queue();
+    for kind in ["email.send", "pdf.render", "email.send"] {
+        store
+            .enqueue(NewJob::new(&q, kind, json!({})))
+            .await
+            .unwrap();
+    }
+    let kinds = vec!["email.send".to_owned()];
+    let claimed = store.claim_kinds(&q, "w", 10, LEASE, &kinds).await.unwrap();
+    assert_eq!(claimed.len(), 2);
+    assert!(claimed.iter().all(|job| job.kind == "email.send"));
+    let rest = store.claim(&q, "w", 10, LEASE).await.unwrap();
+    assert_eq!(rest.len(), 1);
+    assert_eq!(rest[0].kind, "pdf.render");
+}

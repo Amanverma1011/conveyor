@@ -80,7 +80,18 @@ impl JobStore for PgJobStore {
         limit: u32,
         lease_for: Duration,
     ) -> Result<Vec<Job>> {
-        lease::claim(&self.pool, queue, worker_id, limit, lease_for).await
+        lease::claim(&self.pool, queue, worker_id, limit, lease_for, None).await
+    }
+
+    async fn claim_kinds(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        limit: u32,
+        lease_for: Duration,
+        kinds: &[String],
+    ) -> Result<Vec<Job>> {
+        lease::claim(&self.pool, queue, worker_id, limit, lease_for, Some(kinds)).await
     }
 
     async fn heartbeat(&self, lease: Lease, lease_for: Duration) -> Result<()> {
