@@ -103,13 +103,18 @@ pub struct WorkArgs {
 }
 
 impl WorkArgs {
-    pub fn worker_id(&self) -> String {
-        self.worker_id.clone().unwrap_or_else(|| {
-            let host = std::env::var("HOSTNAME")
-                .or_else(|_| std::env::var("COMPUTERNAME"))
-                .unwrap_or_else(|_| "worker".into());
-            format!("{host}-{}", std::process::id())
-        })
+    /// `--worker-id`, or the host name plus the process id. Fails if neither is
+    /// available: a made-up id would make `locked_by` useless for debugging.
+    pub fn worker_id(&self) -> anyhow::Result<String> {
+        if let Some(id) = &self.worker_id {
+            return Ok(id.clone());
+        }
+        let host = std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .map_err(|_| {
+                anyhow::anyhow!("set --worker-id (CONVEYOR_WORKER_ID): HOSTNAME is not set")
+            })?;
+        Ok(format!("{host}-{}", std::process::id()))
     }
 }
 

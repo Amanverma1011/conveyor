@@ -126,7 +126,9 @@ impl Job {
     }
 
     pub fn timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(u64::try_from(self.timeout_secs).unwrap_or(1))
+        // timeout_secs is validated to 1..=86400 and checked by the schema, so the
+        // absolute value is the value
+        std::time::Duration::from_secs(u64::from(self.timeout_secs.unsigned_abs()))
     }
 }
 

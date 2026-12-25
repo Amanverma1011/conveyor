@@ -57,7 +57,7 @@ async fn serve(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
     }
     let metrics = telemetry::install_metrics()?;
     let store = Arc::new(PgJobStore::new(pool));
-    let shutdown = shutdown::token();
+    let shutdown = shutdown::token().context("installing signal handlers")?;
 
     let maintenance = MaintenanceConfig {
         retention: Duration::from_secs(args.retention_hours * 3600),
@@ -94,7 +94,7 @@ async fn serve(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
 
 async fn work(pool: sqlx::PgPool, args: WorkArgs) -> anyhow::Result<()> {
     let metrics = telemetry::install_metrics()?;
-    let shutdown = shutdown::token();
+    let shutdown = shutdown::token().context("installing signal handlers")?;
     let store = Arc::new(PgJobStore::new(pool.clone()));
 
     let config = WorkerConfig {
@@ -102,7 +102,7 @@ async fn work(pool: sqlx::PgPool, args: WorkArgs) -> anyhow::Result<()> {
         claim_batch: args.claim_batch,
         lease: Duration::from_secs(args.lease_secs),
         shutdown_grace: Duration::from_secs(args.shutdown_grace_secs),
-        ..WorkerConfig::new(&args.queue, args.worker_id())
+        ..WorkerConfig::new(&args.queue, args.worker_id()?)
     };
     let worker =
         Worker::new(store, demo::handlers(), config).context("invalid worker configuration")?;
