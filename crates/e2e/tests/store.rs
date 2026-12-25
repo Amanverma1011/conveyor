@@ -251,6 +251,24 @@ async fn failure_with_retry_reschedules_with_a_delay() {
 }
 
 #[tokio::test]
+async fn a_failure_message_with_nul_characters_is_still_recorded() {
+    let store = store().await;
+    let q = queue();
+    store
+        .enqueue(NewJob::new(&q, "k", json!({})))
+        .await
+        .unwrap();
+    let job = store.claim(&q, "w", 1).await.unwrap().remove(0);
+    store
+        .fail(job.lease().unwrap(), "binary\0body", FailureOutcome::Dead)
+        .await
+        .unwrap();
+    let job = store.get(job.id).await.unwrap();
+    assert_eq!(job.state, JobState::Dead);
+    assert_eq!(job.last_error.as_deref(), Some("binarybody"));
+}
+
+#[tokio::test]
 async fn cancel_only_applies_to_waiting_jobs() {
     let store = store().await;
     let q = queue();

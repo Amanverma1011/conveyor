@@ -40,16 +40,19 @@ fn secs(duration: Duration) -> f64 {
     duration.as_secs_f64()
 }
 
-/// Cuts `message` to at most `MAX_ERROR_BYTES` without splitting a UTF-8 character.
-fn truncate_error(message: &str) -> &str {
-    if message.len() <= MAX_ERROR_BYTES {
-        return message;
+/// Makes a handler error storable: drops NUL characters, which Postgres `text`
+/// rejects (an echoed binary body would otherwise block recording the failure),
+/// and cuts the result to at most `MAX_ERROR_BYTES` without splitting a character.
+fn sanitize_error(message: &str) -> String {
+    let mut clean: String = message.chars().filter(|&c| c != '\0').collect();
+    if clean.len() > MAX_ERROR_BYTES {
+        let mut end = MAX_ERROR_BYTES;
+        while !clean.is_char_boundary(end) {
+            end -= 1;
+        }
+        clean.truncate(end);
     }
-    let mut end = MAX_ERROR_BYTES;
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    &message[..end]
+    clean
 }
 
 /// NOTIFY is transactional: it is delivered only if the transaction commits, so a
@@ -313,7 +316,7 @@ impl JobStore for PgJobStore {
         .bind(lease.token)
         .bind(state.as_str())
         .bind(retry_in_secs)
-        .bind(truncate_error(error))
+        .bind(sanitize_error(error))
         .execute(&self.pool)
         .await
         .map_err(db)?
@@ -600,13 +603,18 @@ impl JobStore for PgJobStore {
 
 #[cfg(test)]
 mod tests {
-    use super::truncate_error;
+    use super::sanitize_error;
 
     #[test]
     fn truncation_respects_char_boundaries() {
         let message = "é".repeat(5000);
-        let cut = truncate_error(&message);
+        let cut = sanitize_error(&message);
         assert!(cut.len() <= super::MAX_ERROR_BYTES);
         assert!(cut.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn nul_characters_are_dropped() {
+        assert_eq!(sanitize_error("bad\0body\0"), "badbody");
     }
 }
