@@ -66,9 +66,19 @@ pub trait JobStore: Send + Sync + 'static {
         limit: u32,
     ) -> impl Future<Output = Result<u64>> + Send;
 
-    /// Deletes jobs that finished more than `older_than` ago by the store's clock,
-    /// at most `limit` per call.
+    /// Deletes succeeded and cancelled jobs that finished more than `older_than`
+    /// ago by the store's clock, at most `limit` per call. Dead jobs are kept: see
+    /// [`JobStore::purge_dead`].
     fn purge_finished(
+        &self,
+        older_than: Duration,
+        limit: u32,
+    ) -> impl Future<Output = Result<u64>> + Send;
+
+    /// Deletes dead jobs that died more than `older_than` ago, at most `limit` per
+    /// call. Separate from [`JobStore::purge_finished`] because a dead job is work
+    /// that never happened: it is kept until an operator has had time to look.
+    fn purge_dead(
         &self,
         older_than: Duration,
         limit: u32,

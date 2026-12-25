@@ -61,6 +61,9 @@ async fn serve(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
 
     let maintenance = MaintenanceConfig {
         retention: Duration::from_secs(args.retention_hours * 3600),
+        dead_retention: args
+            .dead_retention_hours
+            .map(|hours| Duration::from_secs(hours * 3600)),
         observe_queues: args.observe_queues.clone(),
         ..MaintenanceConfig::default()
     };

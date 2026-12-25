@@ -385,37 +385,48 @@ async fn delays_are_measured_by_the_database_clock() {
 }
 
 #[tokio::test]
-async fn purge_deletes_only_old_finished_jobs() {
+async fn purge_deletes_only_old_finished_jobs_and_keeps_dead_ones() {
     let store = store().await;
     let q = queue();
-    let done = store
-        .enqueue(NewJob::new(&q, "k", json!({})))
-        .await
-        .unwrap()
-        .into_job();
-    let job = store.claim(&q, "w", 1).await.unwrap().remove(0);
-    store.complete(job.lease().unwrap()).await.unwrap();
+    let ids = futures_finished(&store, &q).await;
     let waiting = store
         .enqueue(NewJob::new(&q, "k", json!({})))
         .await
         .unwrap()
         .into_job();
-
-    sqlx::query("update jobs set finished_at = now() - interval '30 days' where id = $1")
-        .bind(done.id)
+    sqlx::query("update jobs set finished_at = now() - interval '30 days' where id = any($1)")
+        .bind(&ids[..])
         .execute(store.pool())
         .await
         .unwrap();
-    store
-        .purge_finished(Duration::from_secs(7 * 24 * 3600), 10_000)
-        .await
-        .unwrap();
 
-    assert!(matches!(store.get(done.id).await, Err(CoreError::NotFound)));
+    let week = Duration::from_secs(7 * 24 * 3600);
+    store.purge_finished(week, 10_000).await.unwrap();
+    assert!(matches!(store.get(ids[0]).await, Err(CoreError::NotFound)));
+    assert_eq!(store.get(ids[1]).await.unwrap().state, JobState::Dead);
     assert_eq!(
         store.get(waiting.id).await.unwrap().state,
         JobState::Available
     );
+
+    store.purge_dead(week, 10_000).await.unwrap();
+    assert!(matches!(store.get(ids[1]).await, Err(CoreError::NotFound)));
+}
+
+/// One succeeded and one dead job in `q`, in that order.
+async fn futures_finished(store: &conveyor_postgres::PgJobStore, q: &str) -> [uuid::Uuid; 2] {
+    for _ in 0..2 {
+        store.enqueue(NewJob::new(q, "k", json!({}))).await.unwrap();
+    }
+    let mut claimed = store.claim(q, "w", 2).await.unwrap();
+    let dead = claimed.pop().unwrap();
+    let done = claimed.pop().unwrap();
+    store.complete(done.lease().unwrap()).await.unwrap();
+    store
+        .fail(dead.lease().unwrap(), "boom", FailureOutcome::Dead)
+        .await
+        .unwrap();
+    [done.id, dead.id]
 }
 
 #[tokio::test]

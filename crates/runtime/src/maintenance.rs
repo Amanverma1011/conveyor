@@ -15,8 +15,11 @@ pub struct MaintenanceConfig {
     pub interval: Duration,
     pub reap_batch: u32,
     pub cron_batch: u32,
-    /// Finished jobs older than this are deleted.
+    /// Succeeded and cancelled jobs older than this are deleted.
     pub retention: Duration,
+    /// Dead jobs older than this are deleted. `None` keeps them until an operator
+    /// requeues or deletes them: nothing is lost silently.
+    pub dead_retention: Option<Duration>,
     pub purge_batch: u32,
     /// Purge runs once every this many ticks; it is the least urgent step.
     pub purge_every: u32,
@@ -32,6 +35,7 @@ impl Default for MaintenanceConfig {
             reap_batch: 500,
             cron_batch: 100,
             retention: Duration::from_secs(7 * 24 * 3600),
+            dead_retention: None,
             purge_batch: 5_000,
             purge_every: 60,
             retry: RetryPolicy::default(),
@@ -106,9 +110,20 @@ async fn purge<S: JobStore>(store: &S, config: &MaintenanceConfig) {
         Ok(0) => {}
         Ok(n) => {
             tracing::info!(purged = n, "purged finished jobs");
-            metrics::counter!("conveyor_purged_total").increment(n);
+            metrics::counter!("conveyor_purged_total", "state" => "finished").increment(n);
         }
         Err(error) => tracing::error!(%error, "purge failed"),
+    }
+    let Some(dead_retention) = config.dead_retention else {
+        return;
+    };
+    match store.purge_dead(dead_retention, config.purge_batch).await {
+        Ok(0) => {}
+        Ok(n) => {
+            tracing::info!(purged = n, "purged dead jobs");
+            metrics::counter!("conveyor_purged_total", "state" => "dead").increment(n);
+        }
+        Err(error) => tracing::error!(%error, "dead-job purge failed"),
     }
 }
 

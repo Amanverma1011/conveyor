@@ -79,7 +79,7 @@ stateDiagram-v2
     running --> dead: fail permanent / attempts exhausted
     dead --> available: requeue (attempt = 0)
     succeeded --> [*]: purged after retention
-    dead --> [*]: purged after retention
+    dead --> [*]: purged after dead retention (off by default)
     cancelled --> [*]: purged after retention
 ```
 

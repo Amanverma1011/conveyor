@@ -55,7 +55,7 @@ Jobs those pods were running stay `running` until their lease expires
 | Image | Pin a version tag from GHCR (`release.yml` publishes on `v*` tags, with SBOM and provenance) |
 | Ingress | TLS-terminating Ingress or Gateway in front of `svc/conveyor-api`; the API speaks plain HTTP inside the cluster |
 | Metrics | Scrape annotations are on the pods. Alert on `max by (queue) (conveyor_queue_lag_seconds) > 60`, rising `max by (queue) (conveyor_queue_dead)`, `rate(conveyor_jobs_total{outcome="lease_lost"}) > 0`. Every API replica exports the same queue gauges, so aggregate them with `max by (queue)`, never `sum` |
-| Retention | `CONVEYOR_RETENTION_HOURS` (default 7 days) bounds table size |
+| Retention | `CONVEYOR_RETENTION_HOURS` (default 7 days) bounds table size by deleting succeeded and cancelled jobs. Dead jobs are kept until requeued unless `CONVEYOR_DEAD_RETENTION_HOURS` is set |
 | Migrations | Expand/contract only (old and new pods overlap during rollout). See DECISIONS ADR-012 |
 | Graceful shutdown | Keep `CONVEYOR_SHUTDOWN_GRACE_SECS` below `terminationGracePeriodSeconds` |
 

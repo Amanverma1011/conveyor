@@ -135,6 +135,31 @@ async fn fire_schedule(
     Ok(fired)
 }
 
+/// Deletes up to `limit` jobs in `states` that finished more than `older_than` ago.
+/// Batched so one purge never holds a huge lock set or bloats WAL in one go.
+async fn purge(pool: &PgPool, states: &[&str], older_than: Duration, limit: u32) -> Result<u64> {
+    let deleted = sqlx::query(
+        r"
+        --sql purge finished jobs
+        delete from jobs where id in (
+            select id from jobs
+            where state = any($1) and finished_at < now() - make_interval(secs => $2)
+            order by finished_at
+            limit $3
+            for update skip locked
+        )
+        ",
+    )
+    .bind(states)
+    .bind(secs(older_than))
+    .bind(i64::from(limit))
+    .execute(pool)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    Ok(deleted)
+}
+
 impl JobStore for PgJobStore {
     async fn enqueue(&self, job: NewJob) -> Result<EnqueueOutcome> {
         job.validate()?;
@@ -499,26 +524,11 @@ impl JobStore for PgJobStore {
     }
 
     async fn purge_finished(&self, older_than: Duration, limit: u32) -> Result<u64> {
-        // Batched so one purge never holds a huge lock set or bloats WAL in one go.
-        let deleted = sqlx::query(
-            r"
-            delete from jobs where id in (
-                select id from jobs
-                where state in ('succeeded', 'dead', 'cancelled')
-                  and finished_at < now() - make_interval(secs => $1)
-                order by finished_at
-                limit $2
-                for update skip locked
-            )
-            ",
-        )
-        .bind(secs(older_than))
-        .bind(i64::from(limit))
-        .execute(&self.pool)
-        .await
-        .map_err(db)?
-        .rows_affected();
-        Ok(deleted)
+        purge(&self.pool, &["succeeded", "cancelled"], older_than, limit).await
+    }
+
+    async fn purge_dead(&self, older_than: Duration, limit: u32) -> Result<u64> {
+        purge(&self.pool, &["dead"], older_than, limit).await
     }
 
     async fn stats(&self, queue: &str) -> Result<QueueStats> {

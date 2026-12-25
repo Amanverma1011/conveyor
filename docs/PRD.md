@@ -34,7 +34,8 @@ back, a receipt goes out for an order that does not exist.
 6. Cancel a waiting job; requeue a dead job.
 7. Recurring jobs from cron expressions, firing once per tick across all replicas.
 8. Queue stats: ready, scheduled, running, succeeded, dead, cancelled, lag.
-9. Finished jobs are purged after a retention period.
+9. Succeeded and cancelled jobs are purged after a retention period. Dead jobs are
+   kept until an operator acts, unless a separate dead-job retention is set.
 
 ## Non-functional requirements
 

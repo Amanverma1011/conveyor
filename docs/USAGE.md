@@ -109,7 +109,8 @@ COMMIT;
 | `--bind` | `CONVEYOR_BIND` | `0.0.0.0:8080` | serve |
 | `--api-token` | `CONVEYOR_API_TOKEN` | unset = no auth | serve |
 | `--observe-queues` | `CONVEYOR_OBSERVE_QUEUES` | `default` | serve |
-| `--retention-hours` | `CONVEYOR_RETENTION_HOURS` | 168 | serve |
+| `--retention-hours` | `CONVEYOR_RETENTION_HOURS` | 168 | serve; succeeded and cancelled jobs |
+| `--dead-retention-hours` | `CONVEYOR_DEAD_RETENTION_HOURS` | unset (keep) | serve; dead jobs |
 | `--migrate` | `CONVEYOR_MIGRATE_ON_START` | false | serve |
 | `--queue` | `CONVEYOR_QUEUE` | `default` | work |
 | `--concurrency` | `CONVEYOR_CONCURRENCY` | 16 | work |

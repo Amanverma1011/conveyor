@@ -59,9 +59,14 @@ pub struct ServeArgs {
     )]
     pub observe_queues: Vec<String>,
 
-    /// Finished jobs older than this are deleted.
+    /// Succeeded and cancelled jobs older than this are deleted.
     #[arg(long, env = "CONVEYOR_RETENTION_HOURS", default_value_t = 168)]
     pub retention_hours: u64,
+
+    /// Dead jobs older than this are deleted. Unset keeps them until an operator
+    /// requeues them.
+    #[arg(long, env = "CONVEYOR_DEAD_RETENTION_HOURS")]
+    pub dead_retention_hours: Option<u64>,
 
     /// Apply migrations on startup (handy locally; in Kubernetes a Job does it).
     #[arg(long, env = "CONVEYOR_MIGRATE_ON_START")]
