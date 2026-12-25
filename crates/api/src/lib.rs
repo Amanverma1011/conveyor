@@ -7,6 +7,7 @@
 mod dto;
 mod error;
 mod routes;
+pub mod ws;
 
 pub use dto::{EnqueueRequest, JobPage, JobView, ScheduleRequest};
 pub use error::{ApiError, ApiResult};
@@ -38,6 +39,8 @@ pub struct AppState<S> {
     /// Required bearer token for `/v1/*`. `None` disables auth (local dev only).
     pub api_token: Option<Arc<str>>,
     pub render_metrics: Option<RenderMetrics>,
+    /// WebSocket worker sessions on this replica.
+    pub sockets: ws::WorkerSockets,
 }
 
 // manual impl: `#[derive(Clone)]` would demand `S: Clone`, but only the Arc is cloned.
@@ -47,6 +50,7 @@ impl<S> Clone for AppState<S> {
             store: Arc::clone(&self.store),
             api_token: self.api_token.clone(),
             render_metrics: self.render_metrics.clone(),
+            sockets: self.sockets.clone(),
         }
     }
 }
@@ -64,6 +68,7 @@ pub fn router<S: JobStore>(state: AppState<S>) -> Router {
         .route("/jobs/{id}/retry", post(routes::retry_job::<S>))
         .route("/queues/{queue}/stats", get(routes::queue_stats::<S>))
         .route("/schedules", get(routes::list_schedules::<S>))
+        .route("/workers/connect", get(ws::connect::<S>))
         .route(
             "/schedules/{name}",
             put(routes::put_schedule::<S>).delete(routes::delete_schedule::<S>),

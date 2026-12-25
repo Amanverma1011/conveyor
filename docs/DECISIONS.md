@@ -259,3 +259,42 @@ Costs and limits:
   minimum is 1 s.
 - Mixed releases are safe: an old worker still extends its leases by
   `timeout_secs`, the reaper only compares `lease_expires_at` with `now()`.
+
+---
+
+## ADR-016: Workers in any language over a WebSocket, leases kept on the server
+
+Handlers in Rust link `conveyor-runtime`. Teams writing Node, Python or Go need
+another way in that keeps the same guarantees.
+
+Options considered:
+
+| Option | For | Against |
+|---|---|---|
+| Each language talks SQL directly | No server code | Every client reimplements claim, heartbeat and fencing, and needs database credentials |
+| HTTP polling (`POST /claim`, `POST /ack`) | Simple, stateless | Latency is the poll interval; a lease token crosses the wire and must be kept by the client; crash detection is still lease expiry |
+| **WebSocket session** | Push, one connection per worker, disconnect is detected in seconds | A stateful connection per worker on the API pods |
+
+Decision: `GET /v1/workers/connect`. The API pod claims on the worker's behalf
+(`claim_kinds`, only the kinds announced in `hello`), keeps the lease tokens and
+renews them, and sends each job with its id and attempt. The worker acks by id
+and attempt; the server writes through the token it holds, so the fencing rule is
+the same as for in-process workers and a stale ack is rejected.
+
+- Liveness is application-level: a `ping` every second answered by `pong`, a sweep
+  every 500 ms, close 4000 after 2.5 s of silence. WebSocket control pings are not
+  enough because browsers and some client libraries hide them. All timings are in
+  `WorkerSocketConfig`; tight values turn packet loss into reruns.
+- Flow control: at most `credits` unacked jobs per worker. Frames go through a
+  bounded queue; a worker that stops reading is closed with 4004 instead of
+  growing server memory.
+- One session per worker id: a reconnect replaces the old session (4001).
+- On disconnect the session's jobs fail as retryable at once. If the API pod
+  itself dies, its leases are short (ADR-015) and the reaper recovers the jobs in
+  seconds.
+- On shutdown sessions send `drain`, wait up to 20 s for acks, then close (1001);
+  `serve` waits for them before exiting, since upgraded connections outlive the
+  HTTP server's graceful shutdown.
+- The protocol is versioned (`protocol: 1` in `hello`); a server rejects versions
+  it does not speak (1008).
+

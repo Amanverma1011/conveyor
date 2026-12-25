@@ -23,6 +23,10 @@ async fn app() -> (Router, Arc<PgJobStore>) {
         store: Arc::clone(&store),
         api_token: Some(TOKEN.into()),
         render_metrics: None,
+        sockets: conveyor_api::ws::WorkerSockets::new(
+            conveyor_api::ws::WorkerSocketConfig::default(),
+            conveyor_runtime::CancellationToken::new(),
+        ),
     };
     (conveyor_api::router(state), store)
 }

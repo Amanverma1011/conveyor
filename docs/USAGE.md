@@ -48,6 +48,7 @@ with that idempotency key: `200 OK`, the original job, and
 | `GET /v1/schedules` | All cron schedules |
 | `PUT /v1/schedules/{name}` | Create or replace: `{"queue","kind","payload","cron","enabled"}`; cron is 5-field (`*/5 * * * *`) or 6-field with a leading seconds field. Times are UTC. Days of the week use standard numbering: 0-6 with Sunday = 0, 7 also Sunday, or names (`mon-fri`). If both day-of-month and day-of-week are restricted, a time must match both |
 | `DELETE /v1/schedules/{name}` | Remove a schedule |
+| `GET /v1/workers/connect` | WebSocket for workers in any language (see below) |
 | `GET /healthz` | Liveness, no auth, no database |
 | `GET /readyz` | Readiness, no auth, pings the database |
 | `GET /metrics` | Prometheus text format |
@@ -84,6 +85,29 @@ Rules for handlers:
 - A job whose `kind` has no handler on the worker that claimed it fails as
   retryable, so during a rolling deploy an old worker cannot bury a kind that only
   the new release knows. It still uses up an attempt each time.
+
+## Workers in other languages (WebSocket)
+
+Connect to `GET /v1/workers/connect` with the same bearer token as the API. All
+frames are JSON text with a `type`. The server keeps the lease tokens; you refer to
+a job by `job_id` and `attempt`.
+
+| Direction | Frame | Notes |
+|---|---|---|
+| → | `{"type":"hello","protocol":1,"worker_id","queue","kinds":[...],"credits"}` | First frame, within 2 s. `credits` = most unacked jobs (1..=256) |
+| ← | `{"type":"hello","protocol":1,"session_id","ping_interval_ms","silence_timeout_ms","credits"}` | Handshake accepted |
+| ← | `{"type":"job","job_id","attempt","max_attempts","kind","payload","timeout_secs"}` | Only kinds you listed |
+| → | `{"type":"ack","job_id","attempt","outcome":"ok"\|"retryable"\|"permanent","message"}` | Frees one credit |
+| ← | `{"type":"ping","t"}` | Every second |
+| → | `{"type":"pong","t"}` | Echo `t`; silence over 2.5 s closes the socket |
+| ← | `{"type":"drain"}` | Server shutting down: finish and ack what you hold |
+
+Close codes: 4000 heartbeat timeout, 4001 replaced by a newer connection with the
+same `worker_id`, 4002 no `hello` in time, 4003 second `hello`, 4004 not reading
+fast enough, 1008 invalid frame, 1001 server going away. On any disconnect the jobs
+you held are retried. Reconnect with backoff. An ack for an attempt you no longer
+hold (timed out, or reassigned) is ignored. A sample TypeScript worker is in
+[`examples/ts-worker`](../examples/ts-worker).
 
 ### Enqueue in the same transaction as your write
 

@@ -17,6 +17,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Parser;
 use conveyor_api::AppState;
+use conveyor_api::ws::{WorkerSocketConfig, WorkerSockets};
 use conveyor_postgres::{PgJobStore, PoolConfig};
 use conveyor_runtime::{MaintenanceConfig, Worker, WorkerConfig, run_maintenance};
 
@@ -82,10 +83,14 @@ async fn serve(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
     if args.api_token.is_none() {
         tracing::warn!("CONVEYOR_API_TOKEN is not set: the API accepts unauthenticated requests");
     }
+    let socket_config = WorkerSocketConfig::default();
+    let socket_grace = socket_config.drain_grace + Duration::from_secs(2);
+    let sockets = WorkerSockets::new(socket_config, shutdown.clone());
     let state = AppState {
         store,
         api_token: args.api_token.map(Into::into),
         render_metrics: Some(Arc::new(move || metrics.render())),
+        sockets: sockets.clone(),
     };
     let listener = tokio::net::TcpListener::bind(&args.bind)
         .await
@@ -94,6 +99,10 @@ async fn serve(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
     axum::serve(listener, conveyor_api::router(state))
         .with_graceful_shutdown(shutdown.clone().cancelled_owned())
         .await?;
+    // upgraded worker sockets outlive the HTTP server; let them drain first
+    if !sockets.wait(socket_grace).await {
+        tracing::warn!("worker sockets still open after the drain grace; their leases will expire");
+    }
     maintenance_task.await?;
     Ok(())
 }
