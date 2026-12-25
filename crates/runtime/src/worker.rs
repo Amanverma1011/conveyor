@@ -186,6 +186,14 @@ async fn execute<S: JobStore>(
     };
     let queue = job.queue.clone();
     let kind = job.kind.clone();
+    let handler = handlers.get(&kind);
+    // clients choose kinds, so only registered ones become metric labels; anything
+    // else would let a client create unbounded time series
+    let kind_label = if handler.is_some() {
+        kind.clone()
+    } else {
+        "unknown".to_owned()
+    };
     if let Some(started) = job.started_at {
         let waited = (started - job.run_at).to_std().unwrap_or_default();
         metrics::histogram!("conveyor_job_wait_seconds", "queue" => queue.clone())
@@ -193,7 +201,7 @@ async fn execute<S: JobStore>(
     }
 
     let clock = Instant::now();
-    let attempt = match handlers.get(&kind) {
+    let attempt = match handler {
         Some(handler) => run_with_lease(store.as_ref(), handler, &job, lease).await,
         // retryable, not permanent: during a rolling deploy an old worker can claim a
         // kind only the new release knows, and the job must survive until a new
@@ -202,7 +210,7 @@ async fn execute<S: JobStore>(
             "no handler registered for kind `{kind}` on this worker"
         )))),
     };
-    metrics::histogram!("conveyor_job_duration_seconds", "queue" => queue.clone(), "kind" => kind.clone())
+    metrics::histogram!("conveyor_job_duration_seconds", "queue" => queue.clone(), "kind" => kind_label.clone())
         .record(clock.elapsed().as_secs_f64());
 
     let (outcome, recorded) = match attempt {
@@ -237,7 +245,7 @@ async fn execute<S: JobStore>(
             "record_failed"
         }
     };
-    metrics::counter!("conveyor_jobs_total", "queue" => queue, "kind" => kind, "outcome" => outcome).increment(1);
+    metrics::counter!("conveyor_jobs_total", "queue" => queue, "kind" => kind_label, "outcome" => outcome).increment(1);
 }
 
 /// Runs the handler in its own task (so a panic is contained and reported as a
