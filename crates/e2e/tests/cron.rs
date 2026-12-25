@@ -2,8 +2,11 @@
 
 mod common;
 
+use std::time::Duration;
+
 use chrono::{Datelike, Weekday};
-use conveyor_core::{JobStore, NewCronSchedule};
+use conveyor_core::{JobStore, ListFilter, NewCronSchedule};
+use conveyor_postgres::PgJobStore;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -17,6 +20,26 @@ fn schedule(cron: &str) -> NewCronSchedule {
         payload: json!({}),
         cron: cron.into(),
         enabled: true,
+    }
+}
+
+/// Runs the scheduler until `queue` has a job and returns how many it has. Tests
+/// in this file run in parallel, so another test's scheduler call may be the one
+/// that fires this test's schedule.
+async fn fire_until_enqueued(store: &PgJobStore, queue: &str) -> usize {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        store.enqueue_due_cron(1_000).await.unwrap();
+        let filter = ListFilter {
+            queue: Some(queue.to_owned()),
+            limit: 10,
+            ..Default::default()
+        };
+        let jobs = store.list(filter).await.unwrap();
+        if !jobs.is_empty() || tokio::time::Instant::now() > deadline {
+            return jobs.len();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -72,16 +95,7 @@ async fn re_saving_an_unchanged_schedule_keeps_a_due_tick() {
         again.next_run_at <= chrono::Utc::now(),
         "the due tick was dropped"
     );
-    assert!(store.enqueue_due_cron(1_000).await.unwrap() >= 1);
-    let jobs = store
-        .list(conveyor_core::ListFilter {
-            queue: Some(new.queue.clone()),
-            limit: 10,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(jobs.len(), 1);
+    assert_eq!(fire_until_enqueued(&store, &new.queue).await, 1);
 
     make_schedule_due(&store, &new.name).await;
     let changed = NewCronSchedule {
@@ -94,4 +108,30 @@ async fn re_saving_an_unchanged_schedule_keeps_a_due_tick() {
         "a new cron recomputes the next run"
     );
     store.delete_schedule(&new.name).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_schedule_that_cannot_fire_does_not_block_the_others() {
+    let store = store().await;
+    let broken = format!("broken-{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "insert into cron_schedules (name, queue, kind, cron, next_run_at) values ($1, $2, 'k', 'not a cron', now() - interval '1 hour')",
+    )
+    .bind(&broken)
+    .bind(queue())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let good = schedule("0 2 * * *");
+    store.upsert_schedule(good.clone()).await.unwrap();
+    make_schedule_due(&store, &good.name).await;
+
+    assert_eq!(
+        fire_until_enqueued(&store, &good.queue).await,
+        1,
+        "the healthy schedule fired"
+    );
+
+    store.delete_schedule(&broken).await.unwrap();
+    store.delete_schedule(&good.name).await.unwrap();
 }

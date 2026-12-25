@@ -6,7 +6,7 @@ use conveyor_core::{
     Lease, ListFilter, NewCronSchedule, NewJob, QueueStats, Result, RetryPolicy, decide_failure,
     next_fire_after, validate_queue_name,
 };
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Acquire, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::listener::NOTIFY_CHANNEL;
@@ -104,6 +104,35 @@ async fn insert_job(
     .map_err(db)?;
     row.map(|row| Ok((Job::try_from(row.job)?, row.ready)))
         .transpose()
+}
+
+/// Enqueues the job for one due tick and advances the schedule. Returns whether a
+/// job was created.
+async fn fire_schedule(
+    tx: &mut Transaction<'_, Postgres>,
+    schedule: &ScheduleRow,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    // Two guards against double fires: the row lock taken by the caller, and an
+    // idempotency key derived from the tick, in case a tick is ever retried.
+    let tick = schedule.next_run_at;
+    let job = NewJob::new(&schedule.queue, &schedule.kind, schedule.payload.clone())
+        .idempotency_key(format!("cron:{}:{}", schedule.name, tick.timestamp()));
+    let fired = insert_job(tx, &job).await?.is_some();
+    if fired {
+        notify(tx, &schedule.queue).await?;
+    }
+    // Missed ticks (all replicas down for an hour) fire once, not 60 times.
+    let next = next_fire_after(&schedule.cron, tick.max(now))?;
+    sqlx::query(
+        "update cron_schedules set next_run_at = $2, last_enqueued_at = now() where name = $1",
+    )
+    .bind(&schedule.name)
+    .bind(next)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(fired)
 }
 
 impl JobStore for PgJobStore {
@@ -596,23 +625,19 @@ impl JobStore for PgJobStore {
         let now = db_now(&mut tx).await?;
         let mut created = 0;
         for schedule in due {
-            // Two guards against double fires: the row lock above, and an
-            // idempotency key derived from the tick, in case a tick is ever retried.
-            let tick = schedule.next_run_at;
-            let job = NewJob::new(&schedule.queue, &schedule.kind, schedule.payload.clone())
-                .idempotency_key(format!("cron:{}:{}", schedule.name, tick.timestamp()));
-            if insert_job(&mut tx, &job).await?.is_some() {
-                created += 1;
-                notify(&mut tx, &schedule.queue).await?;
+            // each schedule runs in its own savepoint: one that cannot fire (a row
+            // this release cannot parse, say) is rolled back and the rest still fire.
+            let mut savepoint = tx.begin().await.map_err(db)?;
+            match fire_schedule(&mut savepoint, &schedule, now).await {
+                Ok(fired) => {
+                    savepoint.commit().await.map_err(db)?;
+                    created += u64::from(fired);
+                }
+                Err(error) => {
+                    savepoint.rollback().await.map_err(db)?;
+                    tracing::error!(schedule = %schedule.name, %error, "cron schedule could not fire; skipping it");
+                }
             }
-            // Missed ticks (all replicas down for an hour) fire once, not 60 times.
-            let next = next_fire_after(&schedule.cron, tick.max(now))?;
-            sqlx::query("update cron_schedules set next_run_at = $2, last_enqueued_at = now() where name = $1")
-                .bind(&schedule.name)
-                .bind(next)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
         }
         tx.commit().await.map_err(db)?;
         Ok(created)
