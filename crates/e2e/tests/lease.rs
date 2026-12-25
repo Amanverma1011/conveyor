@@ -213,7 +213,7 @@ async fn purge_deletes_only_old_finished_jobs_and_keeps_dead_ones() {
         .await
         .unwrap();
 
-    let week = Duration::from_secs(7 * 24 * 3600);
+    let week = Duration::from_hours(7 * 24);
     store.purge_finished(week, 10_000).await.unwrap();
     assert!(matches!(store.get(ids[0]).await, Err(CoreError::NotFound)));
     assert_eq!(store.get(ids[1]).await.unwrap().state, JobState::Dead);

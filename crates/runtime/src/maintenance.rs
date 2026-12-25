@@ -34,7 +34,7 @@ impl Default for MaintenanceConfig {
             interval: Duration::from_secs(1),
             reap_batch: 500,
             cron_batch: 100,
-            retention: Duration::from_secs(7 * 24 * 3600),
+            retention: Duration::from_hours(7 * 24),
             dead_retention: None,
             purge_batch: 5_000,
             purge_every: 60,
@@ -62,7 +62,7 @@ pub async fn run_maintenance<S: JobStore>(
         tick += 1;
         reap(store.as_ref(), &config).await;
         fire_cron(store.as_ref(), &config).await;
-        if tick % u64::from(config.purge_every.max(1)) == 0 {
+        if tick.is_multiple_of(u64::from(config.purge_every.max(1))) {
             purge(store.as_ref(), &config).await;
         }
         observe(store.as_ref(), &config).await;
