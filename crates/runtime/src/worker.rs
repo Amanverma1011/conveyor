@@ -241,7 +241,11 @@ async fn execute<S: JobStore>(
 }
 
 /// Runs the handler in its own task (so a panic is contained and reported as a
-/// retryable failure), enforces the job timeout, and heartbeats the lease.
+/// retryable failure), enforces the job timeout, and keeps the lease alive.
+///
+/// The handler, the deadline and the heartbeat loop are separate futures raced in
+/// one `select!`, so a slow heartbeat never delays the timeout or the handler's
+/// result.
 async fn run_with_lease<S: JobStore>(
     store: &S,
     handler: HandlerFn,
@@ -252,34 +256,56 @@ async fn run_with_lease<S: JobStore>(
     let mut task = AbortOnDrop(tokio::spawn(handler.as_ref()(JobContext {
         job: job.clone(),
     })));
-    let deadline = tokio::time::sleep(timeout);
-    tokio::pin!(deadline);
-    let mut heartbeat = tokio::time::interval((timeout / 3).max(Duration::from_millis(200)));
-    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    heartbeat.tick().await; // the first tick fires immediately; the claim just set the lease
+    tokio::select! {
+        joined = &mut task => Attempt::Finished(match joined {
+            Ok(result) => result,
+            Err(e) if e.is_panic() => Err(JobError::retryable("handler panicked")),
+            Err(_) => Err(JobError::retryable("handler task was cancelled")),
+        }),
+        () = tokio::time::sleep(timeout) => {
+            task.abort();
+            Attempt::Finished(Err(JobError::retryable(format!("timed out after {}s", timeout.as_secs()))))
+        }
+        end = keep_lease(store, lease, timeout) => {
+            task.abort();
+            match end {
+                LeaseEnd::Lost => tracing::warn!(job_id = %job.id, "lease lost while running; abandoning this attempt"),
+                LeaseEnd::Expired => tracing::warn!(job_id = %job.id, "could not renew the lease before it expired; abandoning this attempt"),
+            }
+            Attempt::LeaseLost
+        }
+    }
+}
 
+/// Why [`keep_lease`] stopped.
+enum LeaseEnd {
+    /// The store says another worker owns the job now.
+    Lost,
+    /// Heartbeats kept failing until the lease ran out. The reaper may hand the job
+    /// to another worker at any moment, so this attempt must stop.
+    Expired,
+}
+
+/// Renews the lease every third of its length until it is lost or cannot be
+/// renewed in time. Only returns when the attempt must be abandoned.
+async fn keep_lease<S: JobStore>(store: &S, lease: Lease, lease_for: Duration) -> LeaseEnd {
+    let every = (lease_for / 3).max(Duration::from_millis(200));
+    // the claim set the lease just before the attempt started
+    let mut renewed = Instant::now();
     loop {
-        tokio::select! {
-            joined = &mut task => {
-                return Attempt::Finished(match joined {
-                    Ok(result) => result,
-                    Err(e) if e.is_panic() => Err(JobError::retryable("handler panicked")),
-                    Err(_) => Err(JobError::retryable("handler task was cancelled")),
-                });
+        tokio::time::sleep(every).await;
+        let left = lease_for.saturating_sub(renewed.elapsed());
+        let sent = Instant::now();
+        match tokio::time::timeout(left, store.heartbeat(lease)).await {
+            Ok(Ok(())) => renewed = sent,
+            Ok(Err(CoreError::LeaseLost)) => return LeaseEnd::Lost,
+            Ok(Err(error)) => {
+                tracing::warn!(job_id = %lease.job_id, %error, "heartbeat failed; will retry");
             }
-            () = &mut deadline => {
-                task.abort();
-                return Attempt::Finished(Err(JobError::retryable(format!("timed out after {}s", timeout.as_secs()))));
-            }
-            _ = heartbeat.tick() => match store.heartbeat(lease).await {
-                Ok(()) => {}
-                Err(CoreError::LeaseLost) => {
-                    task.abort();
-                    tracing::warn!(job_id = %job.id, "lease lost while running; abandoning this attempt");
-                    return Attempt::LeaseLost;
-                }
-                Err(error) => tracing::warn!(job_id = %job.id, %error, "heartbeat failed; will retry"),
-            },
+            Err(_) => tracing::warn!(job_id = %lease.job_id, "heartbeat timed out; will retry"),
+        }
+        if renewed.elapsed() >= lease_for {
+            return LeaseEnd::Expired;
         }
     }
 }

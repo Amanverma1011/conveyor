@@ -308,6 +308,68 @@ async fn handlers_are_stopped_when_the_shutdown_grace_runs_out() {
     );
 }
 
+/// Records when it is dropped, which is when the worker aborts the handler.
+struct DropClock(Arc<Mutex<Option<std::time::Instant>>>);
+
+impl Drop for DropClock {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = Some(std::time::Instant::now());
+    }
+}
+
+#[tokio::test]
+async fn a_stuck_heartbeat_does_not_delay_the_timeout() {
+    let store = Arc::new(store().await);
+    let q = queue();
+    let shutdown = CancellationToken::new();
+    let started = Arc::new(AtomicU32::new(0));
+    let dropped_at: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
+    let (s, d) = (Arc::clone(&started), Arc::clone(&dropped_at));
+    let handlers = Handlers::new().register("hang", move |_| {
+        let clock = DropClock(Arc::clone(&d));
+        s.fetch_add(1, Ordering::SeqCst);
+        async move {
+            let _clock = clock;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(())
+        }
+    });
+    let worker = start(&store, handlers, config(&q, "w"), &shutdown);
+    let id = store
+        .enqueue(NewJob::new(&q, "hang", json!({})).timeout_secs(1))
+        .await
+        .unwrap()
+        .into_job()
+        .id;
+    while started.load(Ordering::SeqCst) < 1 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let begun = std::time::Instant::now();
+
+    // a row lock from another session makes every heartbeat block, like a slow
+    // database
+    let mut blocker = store.pool().begin().await.unwrap();
+    sqlx::query("select 1 from jobs where id = $1 for update")
+        .bind(id)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let aborted = dropped_at
+        .lock()
+        .unwrap()
+        .expect("handler was never aborted");
+    blocker.rollback().await.unwrap();
+
+    assert!(
+        aborted.duration_since(begun) < Duration::from_secs(2),
+        "handler ran {:?} past a 1s timeout",
+        aborted.duration_since(begun)
+    );
+    shutdown.cancel();
+    worker.await.unwrap();
+}
+
 async fn futures_ids(store: &PgJobStore, q: &str, n: usize) -> Vec<Uuid> {
     let mut ids = Vec::new();
     for _ in 0..n {
