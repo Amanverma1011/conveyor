@@ -54,6 +54,15 @@ impl TryFrom<JobRow> for Job {
     }
 }
 
+/// A freshly inserted job plus whether it is ready now, judged by the database
+/// clock (the application clock may be skewed).
+#[derive(sqlx::FromRow)]
+pub(crate) struct InsertedRow {
+    #[sqlx(flatten)]
+    pub job: JobRow,
+    pub ready: bool,
+}
+
 pub(crate) fn into_jobs(rows: Vec<JobRow>) -> Result<Vec<Job>, CoreError> {
     rows.into_iter().map(Job::try_from).collect()
 }

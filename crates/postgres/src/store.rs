@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -11,7 +10,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::listener::NOTIFY_CHANNEL;
-use crate::rows::{JobRow, ScheduleRow, into_jobs};
+use crate::rows::{InsertedRow, JobRow, ScheduleRow, into_jobs};
 
 /// Longest error message stored per attempt. Handlers can return huge errors (a
 /// whole HTTP body); the row should not grow without bound.
@@ -55,6 +54,15 @@ fn sanitize_error(message: &str) -> String {
     clean
 }
 
+/// The database clock. Inside a transaction `now()` is the transaction's start
+/// time, so every statement in it agrees.
+async fn db_now(tx: &mut Transaction<'_, Postgres>) -> Result<DateTime<Utc>> {
+    sqlx::query_scalar("select now()")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)
+}
+
 /// NOTIFY is transactional: it is delivered only if the transaction commits, so a
 /// worker can never be woken for a job that was rolled back.
 async fn notify(tx: &mut Transaction<'_, Postgres>, queue: &str) -> Result<()> {
@@ -67,13 +75,18 @@ async fn notify(tx: &mut Transaction<'_, Postgres>, queue: &str) -> Result<()> {
     Ok(())
 }
 
-async fn insert_job(tx: &mut Transaction<'_, Postgres>, job: &NewJob) -> Result<Option<Job>> {
-    let row: Option<JobRow> = sqlx::query_as(
+/// Inserts `job` unless its idempotency key is taken. Returns the job and whether
+/// it is ready to run now.
+async fn insert_job(
+    tx: &mut Transaction<'_, Postgres>,
+    job: &NewJob,
+) -> Result<Option<(Job, bool)>> {
+    let row: Option<InsertedRow> = sqlx::query_as(
         r"
         insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, idempotency_key)
-        values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, now()), $9)
+        values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, now() + make_interval(secs => $10::float8), now()), $9)
         on conflict (queue, idempotency_key) where idempotency_key is not null do nothing
-        returning *
+        returning *, run_at <= now() as ready
         ",
     )
     .bind(Uuid::new_v4())
@@ -85,10 +98,12 @@ async fn insert_job(tx: &mut Transaction<'_, Postgres>, job: &NewJob) -> Result<
     .bind(job.timeout_secs)
     .bind(job.run_at)
     .bind(&job.idempotency_key)
+    .bind(job.delay.map(secs))
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    row.map(Job::try_from).transpose()
+    row.map(|row| Ok((Job::try_from(row.job)?, row.ready)))
+        .transpose()
 }
 
 impl JobStore for PgJobStore {
@@ -96,8 +111,8 @@ impl JobStore for PgJobStore {
         job.validate()?;
         let mut tx = self.pool.begin().await.map_err(db)?;
 
-        if let Some(created) = insert_job(&mut tx, &job).await? {
-            if created.run_at <= Utc::now() {
+        if let Some((created, ready)) = insert_job(&mut tx, &job).await? {
+            if ready {
                 notify(&mut tx, &created.queue).await?;
             }
             tx.commit().await.map_err(db)?;
@@ -135,7 +150,6 @@ impl JobStore for PgJobStore {
                 ));
             }
         }
-        let now = Utc::now();
         let ids: Vec<Uuid> = jobs.iter().map(|_| Uuid::new_v4()).collect();
         let queues: Vec<&str> = jobs.iter().map(|j| j.queue.as_str()).collect();
         let kinds: Vec<&str> = jobs.iter().map(|j| j.kind.as_str()).collect();
@@ -144,20 +158,23 @@ impl JobStore for PgJobStore {
         let max_attempts: Vec<i32> = jobs.iter().map(|j| j.max_attempts).collect();
         let timeouts: Vec<i32> = jobs.iter().map(|j| j.timeout_secs).collect();
         let run_ats: Vec<Option<DateTime<Utc>>> = jobs.iter().map(|j| j.run_at).collect();
-        let wake: BTreeSet<&str> = jobs
-            .iter()
-            .filter(|j| j.run_at.is_none_or(|at| at <= now))
-            .map(|j| j.queue.as_str())
-            .collect();
+        let delays: Vec<Option<f64>> = jobs.iter().map(|j| j.delay.map(secs)).collect();
 
         let mut tx = self.pool.begin().await.map_err(db)?;
-        // One round trip for the whole batch: arrays are unnested server-side.
-        let inserted = sqlx::query(
+        // One round trip for the whole batch: arrays are unnested server-side. The
+        // database clock decides which queues have a job ready now.
+        let (inserted, wake): (i64, Vec<String>) = sqlx::query_as(
             r"
-            insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at)
-            select id, queue, kind, payload, priority, max_attempts, timeout_secs, coalesce(run_at, now())
-            from unnest($1::uuid[], $2::text[], $3::text[], $4::jsonb[], $5::int2[], $6::int4[], $7::int4[], $8::timestamptz[])
-                 as t(id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at)
+            with inserted as (
+                insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at)
+                select id, queue, kind, payload, priority, max_attempts, timeout_secs,
+                       coalesce(run_at, now() + make_interval(secs => delay), now())
+                from unnest($1::uuid[], $2::text[], $3::text[], $4::jsonb[], $5::int2[], $6::int4[], $7::int4[], $8::timestamptz[], $9::float8[])
+                     as t(id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, delay)
+                returning queue, run_at
+            )
+            select count(*), coalesce(array_agg(distinct queue) filter (where run_at <= now()), '{}')
+            from inserted
             ",
         )
         .bind(&ids)
@@ -168,15 +185,15 @@ impl JobStore for PgJobStore {
         .bind(&max_attempts)
         .bind(&timeouts)
         .bind(&run_ats)
-        .execute(&mut *tx)
+        .bind(&delays)
+        .fetch_one(&mut *tx)
         .await
-        .map_err(db)?
-        .rows_affected();
-        for queue in wake {
+        .map_err(db)?;
+        for queue in &wake {
             notify(&mut tx, queue).await?;
         }
         tx.commit().await.map_err(db)?;
-        Ok(inserted)
+        Ok(inserted as u64)
     }
 
     async fn get(&self, id: Uuid) -> Result<Job> {
@@ -445,20 +462,21 @@ impl JobStore for PgJobStore {
         Ok(reaped)
     }
 
-    async fn purge_finished(&self, older_than: DateTime<Utc>, limit: u32) -> Result<u64> {
+    async fn purge_finished(&self, older_than: Duration, limit: u32) -> Result<u64> {
         // Batched so one purge never holds a huge lock set or bloats WAL in one go.
         let deleted = sqlx::query(
             r"
             delete from jobs where id in (
                 select id from jobs
-                where state in ('succeeded', 'dead', 'cancelled') and finished_at < $1
+                where state in ('succeeded', 'dead', 'cancelled')
+                  and finished_at < now() - make_interval(secs => $1)
                 order by finished_at
                 limit $2
                 for update skip locked
             )
             ",
         )
-        .bind(older_than)
+        .bind(secs(older_than))
         .bind(i64::from(limit))
         .execute(&self.pool)
         .await
@@ -500,7 +518,8 @@ impl JobStore for PgJobStore {
 
     async fn upsert_schedule(&self, schedule: NewCronSchedule) -> Result<CronSchedule> {
         let expr = schedule.validate()?;
-        let next_run_at = next_fire_after(&expr, Utc::now())?;
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let next_run_at = next_fire_after(&expr, db_now(&mut tx).await?)?;
         let row: ScheduleRow = sqlx::query_as(
             r"
             insert into cron_schedules (name, queue, kind, payload, cron, cron_source, enabled, next_run_at)
@@ -520,9 +539,10 @@ impl JobStore for PgJobStore {
         .bind(schedule.enabled)
         .bind(next_run_at)
         .bind(schedule.cron.trim())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(row.into())
     }
 
@@ -567,7 +587,7 @@ impl JobStore for PgJobStore {
         .await
         .map_err(db)?;
 
-        let now = Utc::now();
+        let now = db_now(&mut tx).await?;
         let mut created = 0;
         for schedule in due {
             // Two guards against double fires: the row lock above, and an

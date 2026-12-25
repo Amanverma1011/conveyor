@@ -7,7 +7,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use conveyor_core::{JobStore, RetryPolicy};
 use tokio_util::sync::CancellationToken;
 
@@ -100,11 +99,10 @@ async fn fire_cron<S: JobStore>(store: &S, config: &MaintenanceConfig) {
 }
 
 async fn purge<S: JobStore>(store: &S, config: &MaintenanceConfig) {
-    let Ok(retention) = chrono::Duration::from_std(config.retention) else {
-        return;
-    };
-    let cutoff = Utc::now() - retention;
-    match store.purge_finished(cutoff, config.purge_batch).await {
+    match store
+        .purge_finished(config.retention, config.purge_batch)
+        .await
+    {
         Ok(0) => {}
         Ok(n) => {
             tracing::info!(purged = n, "purged finished jobs");

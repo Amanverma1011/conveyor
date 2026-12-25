@@ -16,6 +16,8 @@ pub mod limits {
     pub const DEFAULT_MAX_ATTEMPTS: i32 = 5;
     pub const DEFAULT_TIMEOUT_SECS: i32 = 300;
     pub const MAX_LIST_LIMIT: u32 = 500;
+    /// Longest relative start delay, the range of the API's `delay_secs`.
+    pub const MAX_DELAY_SECS: u64 = u32::MAX as u64;
 }
 
 /// Lifecycle of a job.
@@ -147,8 +149,13 @@ pub struct NewJob {
     pub priority: i16,
     pub max_attempts: i32,
     pub timeout_secs: i32,
-    /// `None` means "now".
+    /// Absolute start time. `None` (and no `delay`) means "now".
     pub run_at: Option<DateTime<Utc>>,
+    /// Start this long after the database's `now()`. Relative delays are resolved by
+    /// the database clock, not the caller's, so clock skew cannot shift them.
+    /// Mutually exclusive with `run_at`.
+    #[serde(default)]
+    pub delay: Option<std::time::Duration>,
     pub idempotency_key: Option<String>,
 }
 
@@ -166,6 +173,7 @@ impl NewJob {
             max_attempts: limits::DEFAULT_MAX_ATTEMPTS,
             timeout_secs: limits::DEFAULT_TIMEOUT_SECS,
             run_at: None,
+            delay: None,
             idempotency_key: None,
         }
     }
@@ -191,6 +199,12 @@ impl NewJob {
     #[must_use]
     pub fn run_at(mut self, run_at: DateTime<Utc>) -> Self {
         self.run_at = Some(run_at);
+        self
+    }
+
+    #[must_use]
+    pub fn delay(mut self, delay: std::time::Duration) -> Self {
+        self.delay = Some(delay);
         self
     }
 
@@ -231,6 +245,18 @@ impl NewJob {
             return Err(CoreError::validation(format!(
                 "timeout_secs must be in {:?}",
                 limits::TIMEOUT_SECS_RANGE
+            )));
+        }
+        if self.run_at.is_some() && self.delay.is_some() {
+            return Err(CoreError::validation("set run_at or delay, not both"));
+        }
+        if self
+            .delay
+            .is_some_and(|d| d.as_secs() > limits::MAX_DELAY_SECS)
+        {
+            return Err(CoreError::validation(format!(
+                "delay must be at most {} seconds",
+                limits::MAX_DELAY_SECS
             )));
         }
         if let Some(key) = &self.idempotency_key {
@@ -397,6 +423,13 @@ mod tests {
         let big = "x".repeat(limits::MAX_PAYLOAD_BYTES + 1);
         let job = NewJob::new("q", "k", json!(big));
         assert!(job.validate().is_err());
+    }
+
+    #[test]
+    fn run_at_and_delay_are_exclusive() {
+        let delayed = valid().delay(std::time::Duration::from_secs(5));
+        assert!(delayed.clone().validate().is_ok());
+        assert!(delayed.run_at(Utc::now()).validate().is_err());
     }
 
     #[test]

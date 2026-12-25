@@ -60,9 +60,7 @@ impl NewCronSchedule {
                 "cron must not contain NUL characters",
             ));
         }
-        let expr = normalize_cron_expr(&self.cron)?;
-        next_fire_after(&expr, Utc::now())?;
-        Ok(expr)
+        normalize_cron_expr(&self.cron)
     }
 }
 

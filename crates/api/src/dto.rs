@@ -38,14 +38,9 @@ impl EnqueueRequest {
             }
             (h, b) => h.or(b),
         };
-        let run_at = match (self.run_at, self.delay_secs) {
-            (Some(_), Some(_)) => {
-                return Err(ApiError::bad_request("set run_at or delay_secs, not both"));
-            }
-            (Some(at), None) => Some(at),
-            (None, Some(delay)) => Some(Utc::now() + chrono::Duration::seconds(i64::from(delay))),
-            (None, None) => None,
-        };
+        if self.run_at.is_some() && self.delay_secs.is_some() {
+            return Err(ApiError::bad_request("set run_at or delay_secs, not both"));
+        }
         let payload = if self.payload.is_null() {
             serde_json::json!({})
         } else {
@@ -55,7 +50,10 @@ impl EnqueueRequest {
             .priority(self.priority.unwrap_or(0))
             .max_attempts(self.max_attempts.unwrap_or(limits::DEFAULT_MAX_ATTEMPTS))
             .timeout_secs(self.timeout_secs.unwrap_or(limits::DEFAULT_TIMEOUT_SECS));
-        job.run_at = run_at;
+        job.run_at = self.run_at;
+        job.delay = self
+            .delay_secs
+            .map(|secs| std::time::Duration::from_secs(u64::from(secs)));
         job.idempotency_key = idempotency_key;
         Ok(job)
     }

@@ -1,6 +1,7 @@
 use std::future::Future;
 
-use chrono::{DateTime, Utc};
+use std::time::Duration;
+
 use uuid::Uuid;
 
 use crate::cron_schedule::{CronSchedule, NewCronSchedule};
@@ -64,10 +65,11 @@ pub trait JobStore: Send + Sync + 'static {
         limit: u32,
     ) -> impl Future<Output = Result<u64>> + Send;
 
-    /// Deletes finished jobs older than `older_than`, at most `limit` per call.
+    /// Deletes jobs that finished more than `older_than` ago by the store's clock,
+    /// at most `limit` per call.
     fn purge_finished(
         &self,
-        older_than: DateTime<Utc>,
+        older_than: Duration,
         limit: u32,
     ) -> impl Future<Output = Result<u64>> + Send;
 

@@ -362,6 +362,29 @@ async fn cron_tick_fires_exactly_once_across_concurrent_schedulers() {
 }
 
 #[tokio::test]
+async fn delays_are_measured_by_the_database_clock() {
+    let store = store().await;
+    let q = queue();
+    let delay = Duration::from_secs(60);
+    let one = store
+        .enqueue(NewJob::new(&q, "k", json!({})).delay(delay))
+        .await
+        .unwrap()
+        .into_job();
+    assert_eq!(one.run_at - one.created_at, chrono::Duration::seconds(60));
+
+    store
+        .enqueue_many(vec![
+            NewJob::new(&q, "k", json!({})).delay(delay),
+            NewJob::new(&q, "k", json!({})),
+        ])
+        .await
+        .unwrap();
+    let claimed = store.claim(&q, "w", 10).await.unwrap();
+    assert_eq!(claimed.len(), 1, "only the undelayed batch job is ready");
+}
+
+#[tokio::test]
 async fn purge_deletes_only_old_finished_jobs() {
     let store = store().await;
     let q = queue();
@@ -384,7 +407,7 @@ async fn purge_deletes_only_old_finished_jobs() {
         .await
         .unwrap();
     store
-        .purge_finished(Utc::now() - chrono::Duration::days(7), 10_000)
+        .purge_finished(Duration::from_secs(7 * 24 * 3600), 10_000)
         .await
         .unwrap();
 
