@@ -8,6 +8,14 @@ use uuid::Uuid;
 use crate::rows::{InsertedRow, JobRow};
 use crate::store::{db, notify, secs};
 
+/// A new job id. Version 7 ids start with a millisecond timestamp, so new rows
+/// land at the right edge of the primary key index instead of on random pages.
+/// The timestamp comes from the application clock but only orders the index; no
+/// decision is made from it (scheduling uses the database's `now()`).
+fn job_id() -> Uuid {
+    Uuid::now_v7()
+}
+
 /// Inserts `job` unless its idempotency key is taken. Returns the job and whether
 /// it is ready to run now.
 pub(crate) async fn insert_job(
@@ -23,7 +31,7 @@ pub(crate) async fn insert_job(
         returning *, run_at <= now() as ready
         ",
     )
-    .bind(Uuid::new_v4())
+    .bind(job_id())
     .bind(&job.queue)
     .bind(&job.kind)
     .bind(&job.payload)
@@ -83,7 +91,7 @@ pub(crate) async fn enqueue_many(pool: &PgPool, jobs: Vec<NewJob>) -> Result<u64
             ));
         }
     }
-    let ids: Vec<Uuid> = jobs.iter().map(|_| Uuid::new_v4()).collect();
+    let ids: Vec<Uuid> = jobs.iter().map(|_| job_id()).collect();
     let queues: Vec<&str> = jobs.iter().map(|j| j.queue.as_str()).collect();
     let kinds: Vec<&str> = jobs.iter().map(|j| j.kind.as_str()).collect();
     let payloads: Vec<&serde_json::Value> = jobs.iter().map(|j| &j.payload).collect();

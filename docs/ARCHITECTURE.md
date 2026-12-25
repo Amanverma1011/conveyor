@@ -177,7 +177,7 @@ schedulers at once against one due schedule.
 
 ```sql
 jobs (
-  id uuid pk, queue text, kind text, payload jsonb,
+  id uuid pk (v7), queue text, kind text, payload jsonb,
   state text check in (available, running, succeeded, dead, cancelled),
   priority smallint, attempt int, max_attempts int,
   run_at timestamptz, timeout_secs int, idempotency_key text,
