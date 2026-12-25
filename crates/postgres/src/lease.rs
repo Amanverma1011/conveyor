@@ -47,6 +47,7 @@ pub(crate) async fn claim(
     // parallel. The new lease token fences this attempt.
     let rows: Vec<JobRow> = sqlx::query_as(
         r"
+        --sql claim
         with next as (
             select id from jobs
             where queue = $1 and state = 'available' and run_at <= now()
@@ -82,6 +83,7 @@ pub(crate) async fn claim(
 pub(crate) async fn heartbeat(pool: &PgPool, lease: Lease, lease_for: Duration) -> Result<()> {
     let updated = sqlx::query(
         r"
+        --sql heartbeat
         update jobs set lease_expires_at = now() + make_interval(secs => $3)
         where id = $1 and lease_token = $2 and state = 'running'
         ",
@@ -103,6 +105,7 @@ pub(crate) async fn heartbeat(pool: &PgPool, lease: Lease, lease_for: Duration) 
 pub(crate) async fn complete(pool: &PgPool, lease: Lease) -> Result<()> {
     let updated = sqlx::query(
         r"
+        --sql complete
         update jobs
            set state = 'succeeded', finished_at = now(),
                lease_token = null, lease_expires_at = null, locked_by = null
@@ -134,6 +137,7 @@ pub(crate) async fn fail(
     };
     let updated = sqlx::query(
         r"
+        --sql fail
         update jobs
            set state = $3,
                run_at = case when $4::float8 is null then run_at else now() + make_interval(secs => $4) end,
@@ -165,6 +169,7 @@ pub(crate) async fn reap_expired(pool: &PgPool, policy: &RetryPolicy, limit: u32
     // the same job. A worker that comes back late is fenced by the cleared token.
     let expired: Vec<(Uuid, i32, i32)> = sqlx::query_as(
         r"
+        --sql reap expired lock
         select id, attempt, max_attempts from jobs
         where state = 'running' and lease_expires_at < now()
         order by lease_expires_at
@@ -206,6 +211,7 @@ pub(crate) async fn reap_expired(pool: &PgPool, policy: &RetryPolicy, limit: u32
 
     let reaped = sqlx::query(
         r"
+        --sql reap expired update
         update jobs j
            set state = u.state,
                run_at = case when u.delay is null then j.run_at else now() + make_interval(secs => u.delay) end,

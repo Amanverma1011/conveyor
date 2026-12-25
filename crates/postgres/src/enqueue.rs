@@ -16,6 +16,7 @@ pub(crate) async fn insert_job(
 ) -> Result<Option<(Job, bool)>> {
     let row: Option<InsertedRow> = sqlx::query_as(
         r"
+        --sql insert job
         insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, idempotency_key)
         values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, now() + make_interval(secs => $10::float8), now()), $9)
         on conflict (queue, idempotency_key) where idempotency_key is not null do nothing
@@ -97,6 +98,7 @@ pub(crate) async fn enqueue_many(pool: &PgPool, jobs: Vec<NewJob>) -> Result<u64
     // database clock decides which queues have a job ready now.
     let (inserted, wake): (i64, Vec<String>) = sqlx::query_as(
         r"
+        --sql enqueue many
         with inserted as (
             insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at)
             select id, queue, kind, payload, priority, max_attempts, timeout_secs,

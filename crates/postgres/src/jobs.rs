@@ -79,6 +79,7 @@ pub(crate) async fn list(pool: &PgPool, filter: ListFilter) -> Result<Vec<Job>> 
 pub(crate) async fn cancel(pool: &PgPool, id: Uuid) -> Result<Job> {
     let row: Option<JobRow> = sqlx::query_as(
         r"
+        --sql cancel
         update jobs set state = 'cancelled', finished_at = now()
         where id = $1 and state = 'available'
         returning *
@@ -102,6 +103,7 @@ pub(crate) async fn requeue_dead(pool: &PgPool, id: Uuid) -> Result<Job> {
     let mut tx = pool.begin().await.map_err(db)?;
     let row: Option<JobRow> = sqlx::query_as(
         r"
+        --sql requeue dead
         update jobs set state = 'available', attempt = 0, run_at = now(), finished_at = null
         where id = $1 and state = 'dead'
         returning *

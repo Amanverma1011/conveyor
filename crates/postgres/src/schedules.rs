@@ -46,6 +46,7 @@ pub(crate) async fn upsert_schedule(
     let next_run_at = next_fire_after(&expr, db_now(&mut tx).await?)?;
     let row: ScheduleRow = sqlx::query_as(
         r"
+        --sql upsert schedule
         insert into cron_schedules (name, queue, kind, payload, cron, cron_source, enabled, next_run_at)
         values ($1, $2, $3, $4, $5, $8, $6, $7)
         on conflict (name) do update
@@ -104,6 +105,7 @@ pub(crate) async fn enqueue_due_cron(pool: &PgPool, limit: u32) -> Result<u64> {
     let mut tx = pool.begin().await.map_err(db)?;
     let due: Vec<ScheduleRow> = sqlx::query_as(
         r"
+        --sql enqueue due cron
         select name, queue, kind, payload, cron, cron_source, enabled, next_run_at, last_enqueued_at
         from cron_schedules
         where enabled and next_run_at <= now()
