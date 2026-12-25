@@ -213,7 +213,7 @@ async fn schedules_and_stats_round_trip() {
     )
     .await;
     assert_eq!(put.status, StatusCode::OK);
-    assert_eq!(put.body["cron"], "0 */5 * * * *");
+    assert_eq!(put.body["cron"], "*/5 * * * *");
 
     store
         .enqueue(NewJob::new(&q, "k", json!({})))

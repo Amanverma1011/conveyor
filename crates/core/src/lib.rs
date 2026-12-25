@@ -5,6 +5,7 @@
 //! unit tested without a database. Adapters (Postgres) implement the port; the
 //! runtime and the HTTP API depend only on the port.
 
+mod cron_dow;
 mod cron_schedule;
 mod error;
 mod job;

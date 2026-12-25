@@ -500,13 +500,13 @@ impl JobStore for PgJobStore {
         let next_run_at = next_fire_after(&expr, Utc::now())?;
         let row: ScheduleRow = sqlx::query_as(
             r"
-            insert into cron_schedules (name, queue, kind, payload, cron, enabled, next_run_at)
-            values ($1, $2, $3, $4, $5, $6, $7)
+            insert into cron_schedules (name, queue, kind, payload, cron, cron_source, enabled, next_run_at)
+            values ($1, $2, $3, $4, $5, $8, $6, $7)
             on conflict (name) do update
                set queue = excluded.queue, kind = excluded.kind, payload = excluded.payload,
-                   cron = excluded.cron, enabled = excluded.enabled,
+                   cron = excluded.cron, cron_source = excluded.cron_source, enabled = excluded.enabled,
                    next_run_at = excluded.next_run_at, updated_at = now()
-            returning name, queue, kind, payload, cron, enabled, next_run_at, last_enqueued_at
+            returning name, queue, kind, payload, cron, cron_source, enabled, next_run_at, last_enqueued_at
             ",
         )
         .bind(&schedule.name)
@@ -516,6 +516,7 @@ impl JobStore for PgJobStore {
         .bind(&expr)
         .bind(schedule.enabled)
         .bind(next_run_at)
+        .bind(schedule.cron.trim())
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
@@ -524,7 +525,7 @@ impl JobStore for PgJobStore {
 
     async fn list_schedules(&self) -> Result<Vec<CronSchedule>> {
         let rows: Vec<ScheduleRow> = sqlx::query_as(
-            "select name, queue, kind, payload, cron, enabled, next_run_at, last_enqueued_at from cron_schedules order by name",
+            "select name, queue, kind, payload, cron, cron_source, enabled, next_run_at, last_enqueued_at from cron_schedules order by name",
         )
         .fetch_all(&self.pool)
         .await
@@ -550,7 +551,7 @@ impl JobStore for PgJobStore {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let due: Vec<ScheduleRow> = sqlx::query_as(
             r"
-            select name, queue, kind, payload, cron, enabled, next_run_at, last_enqueued_at
+            select name, queue, kind, payload, cron, cron_source, enabled, next_run_at, last_enqueued_at
             from cron_schedules
             where enabled and next_run_at <= now()
             order by next_run_at

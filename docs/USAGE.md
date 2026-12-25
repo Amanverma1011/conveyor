@@ -46,7 +46,7 @@ with that idempotency key: `200 OK`, the original job, and
 | `POST /v1/jobs/{id}/retry` | Requeue a dead job with a fresh attempt budget |
 | `GET /v1/queues/{queue}/stats` | `ready`, `scheduled`, `running`, `succeeded`, `dead`, `cancelled`, `oldest_ready_age_secs` |
 | `GET /v1/schedules` | All cron schedules |
-| `PUT /v1/schedules/{name}` | Create or replace: `{"queue","kind","payload","cron","enabled"}`; cron is 5-field (`*/5 * * * *`) or 6-field with seconds |
+| `PUT /v1/schedules/{name}` | Create or replace: `{"queue","kind","payload","cron","enabled"}`; cron is 5-field (`*/5 * * * *`) or 6-field with a leading seconds field. Times are UTC. Days of the week use standard numbering: 0-6 with Sunday = 0, 7 also Sunday, or names (`mon-fri`). If both day-of-month and day-of-week are restricted, a time must match both |
 | `DELETE /v1/schedules/{name}` | Remove a schedule |
 | `GET /healthz` | Liveness, no auth, no database |
 | `GET /readyz` | Readiness, no auth, pings the database |

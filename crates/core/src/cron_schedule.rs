@@ -3,6 +3,7 @@ use std::str::FromStr;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::cron_dow::translate_day_of_week;
 use crate::error::{CoreError, Result};
 use crate::job::{NewJob, validate_queue_name};
 
@@ -14,6 +15,7 @@ pub struct CronSchedule {
     pub queue: String,
     pub kind: String,
     pub payload: serde_json::Value,
+    /// The expression as the client wrote it (standard cron numbering).
     pub cron: String,
     pub enabled: bool,
     pub next_run_at: DateTime<Utc>,
@@ -59,19 +61,28 @@ impl NewCronSchedule {
     }
 }
 
-/// Accepts standard 5-field cron (`min hour dom month dow`) and the 6-field form with
-/// seconds. Returns the 6-field form the `cron` crate expects.
+/// Accepts standard 5-field cron (`min hour dom month dow`) and a 6-field form that
+/// puts a seconds field in front (`sec min hour dom month dow`). In both, days of
+/// the week follow standard cron: 0-6 with Sunday = 0, 7 also Sunday, or names.
+///
+/// Returns the 6-field form the `cron` crate evaluates, with the day-of-week field
+/// rewritten into its numbering (Sunday = 1). When both day-of-month and
+/// day-of-week are restricted, a time must match both (the `cron` crate's rule),
+/// not either one as in Vixie cron.
 pub fn normalize_cron_expr(expr: &str) -> Result<String> {
-    let fields: Vec<&str> = expr.split_whitespace().collect();
-    let normalized = match fields.len() {
-        5 => format!("0 {}", fields.join(" ")),
-        6 => fields.join(" "),
+    let mut fields: Vec<&str> = expr.split_whitespace().collect();
+    match fields.len() {
+        5 => fields.insert(0, "0"),
+        6 => {}
         n => {
             return Err(CoreError::validation(format!(
                 "cron expression must have 5 or 6 fields, got {n}"
             )));
         }
-    };
+    }
+    let day_of_week = translate_day_of_week(fields[5])?;
+    fields[5] = &day_of_week;
+    let normalized = fields.join(" ");
     cron::Schedule::from_str(&normalized)
         .map_err(|e| CoreError::validation(format!("invalid cron expression `{expr}`: {e}")))?;
     Ok(normalized)
@@ -90,7 +101,7 @@ pub fn next_fire_after(normalized_expr: &str, after: DateTime<Utc>) -> Result<Da
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use chrono::{Datelike, TimeZone, Weekday};
 
     #[test]
     fn five_field_expressions_get_a_seconds_field() {
@@ -99,6 +110,54 @@ mod tests {
             normalize_cron_expr("30 */5 * * * *").unwrap(),
             "30 */5 * * * *"
         );
+    }
+
+    #[test]
+    fn day_of_week_uses_standard_numbering() {
+        assert_eq!(
+            normalize_cron_expr("0 9 * * 1-5").unwrap(),
+            "0 0 9 * * 2,3,4,5,6"
+        );
+        assert_eq!(normalize_cron_expr("0 9 * * 0").unwrap(), "0 0 9 * * 1");
+        assert_eq!(normalize_cron_expr("0 9 * * 7").unwrap(), "0 0 9 * * 1");
+    }
+
+    #[test]
+    fn weekdays_from_a_friday_skip_the_weekend() {
+        // 2026-12-25 is a Friday.
+        let expr = normalize_cron_expr("0 9 * * 1-5").unwrap();
+        let mut at = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
+        let mut fired = Vec::new();
+        for _ in 0..5 {
+            at = next_fire_after(&expr, at).unwrap();
+            fired.push(at.weekday());
+        }
+        assert_eq!(
+            fired,
+            [
+                Weekday::Mon,
+                Weekday::Tue,
+                Weekday::Wed,
+                Weekday::Thu,
+                Weekday::Fri
+            ]
+        );
+    }
+
+    #[test]
+    fn sunday_and_names_fire_on_the_right_day() {
+        let friday = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
+        for expr in ["0 9 * * 0", "0 9 * * 7", "0 9 * * sun"] {
+            let next = next_fire_after(&normalize_cron_expr(expr).unwrap(), friday).unwrap();
+            assert_eq!(
+                next,
+                Utc.with_ymd_and_hms(2026, 12, 27, 9, 0, 0).unwrap(),
+                "{expr}"
+            );
+        }
+        let sat = normalize_cron_expr("30 0 9 * * SAT").unwrap();
+        let next = next_fire_after(&sat, friday).unwrap();
+        assert_eq!(next, Utc.with_ymd_and_hms(2026, 12, 26, 9, 0, 30).unwrap());
     }
 
     #[test]

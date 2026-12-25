@@ -64,7 +64,10 @@ pub(crate) struct ScheduleRow {
     pub queue: String,
     pub kind: String,
     pub payload: serde_json::Value,
+    /// Normalized form the scheduler evaluates.
     pub cron: String,
+    /// The client's expression; null on rows saved before migration 0002.
+    pub cron_source: Option<String>,
     pub enabled: bool,
     pub next_run_at: DateTime<Utc>,
     pub last_enqueued_at: Option<DateTime<Utc>>,
@@ -72,12 +75,17 @@ pub(crate) struct ScheduleRow {
 
 impl From<ScheduleRow> for CronSchedule {
     fn from(row: ScheduleRow) -> Self {
+        // Legacy rows have no source expression; the stored form is all there is.
+        let cron = match row.cron_source {
+            Some(source) => source,
+            None => row.cron,
+        };
         CronSchedule {
             name: row.name,
             queue: row.queue,
             kind: row.kind,
             payload: row.payload,
-            cron: row.cron,
+            cron,
             enabled: row.enabled,
             next_run_at: row.next_run_at,
             last_enqueued_at: row.last_enqueued_at,
