@@ -4,25 +4,38 @@
 
 use chrono::{DateTime, Utc};
 use conveyor_core::{Job, JobState, NewCronSchedule, NewJob, limits};
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::ApiError;
 
-#[derive(Debug, Deserialize)]
+/// Shape checks at the HTTP boundary, so a bad field is reported by name before
+/// anything else runs. `NewJob::validate` in core stays the authority; these rules
+/// use the same `limits`.
+#[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct EnqueueRequest {
+    #[garde(length(bytes, min = 1, max = limits::MAX_QUEUE_LEN))]
     pub queue: String,
+    #[garde(length(bytes, min = 1, max = limits::MAX_KIND_LEN))]
     pub kind: String,
     #[serde(default)]
+    #[garde(skip)]
     pub payload: serde_json::Value,
+    #[garde(range(min = *limits::PRIORITY_RANGE.start(), max = *limits::PRIORITY_RANGE.end()))]
     pub priority: Option<i16>,
+    #[garde(range(min = *limits::MAX_ATTEMPTS_RANGE.start(), max = *limits::MAX_ATTEMPTS_RANGE.end()))]
     pub max_attempts: Option<i32>,
+    #[garde(range(min = *limits::TIMEOUT_SECS_RANGE.start(), max = *limits::TIMEOUT_SECS_RANGE.end()))]
     pub timeout_secs: Option<i32>,
     /// Absolute start time. Mutually exclusive with `delay_secs`.
+    #[garde(skip)]
     pub run_at: Option<DateTime<Utc>>,
     /// Relative start time. Mutually exclusive with `run_at`.
+    #[garde(skip)]
     pub delay_secs: Option<u32>,
+    #[garde(length(bytes, min = 1, max = limits::MAX_IDEMPOTENCY_KEY_LEN))]
     pub idempotency_key: Option<String>,
 }
 
@@ -105,12 +118,17 @@ impl From<Job> for JobView {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ListQuery {
+    #[garde(length(bytes, min = 1, max = limits::MAX_QUEUE_LEN))]
     pub queue: Option<String>,
+    #[garde(skip)]
     pub state: Option<JobState>,
+    #[garde(skip)]
     pub before: Option<Uuid>,
+    /// Clamped to `1..=MAX_LIST_LIMIT`, not rejected.
+    #[garde(skip)]
     pub limit: Option<u32>,
 }
 
@@ -121,15 +139,23 @@ pub struct JobPage {
     pub next_before: Option<Uuid>,
 }
 
-#[derive(Debug, Deserialize)]
+/// Longest cron expression accepted; real ones are a few dozen bytes.
+const MAX_CRON_LEN: usize = 256;
+
+#[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduleRequest {
+    #[garde(length(bytes, min = 1, max = limits::MAX_QUEUE_LEN))]
     pub queue: String,
+    #[garde(length(bytes, min = 1, max = limits::MAX_KIND_LEN))]
     pub kind: String,
     #[serde(default)]
+    #[garde(skip)]
     pub payload: serde_json::Value,
+    #[garde(length(bytes, min = 1, max = MAX_CRON_LEN))]
     pub cron: String,
     #[serde(default = "enabled_default")]
+    #[garde(skip)]
     pub enabled: bool,
 }
 

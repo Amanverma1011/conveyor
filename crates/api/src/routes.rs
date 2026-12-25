@@ -4,6 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use conveyor_core::{CronSchedule, JobStore, ListFilter, QueueStats};
+use garde::Validate;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -18,6 +19,7 @@ pub async fn enqueue<S: JobStore>(
     body: Result<Json<EnqueueRequest>, JsonRejection>,
 ) -> ApiResult<Response> {
     let Json(request) = body?;
+    request.validate()?;
     let header_key = headers
         .get("idempotency-key")
         .map(|v| {
@@ -61,6 +63,7 @@ pub async fn list_jobs<S: JobStore>(
     query: Result<Query<ListQuery>, QueryRejection>,
 ) -> ApiResult<Json<JobPage>> {
     let Query(query) = query?;
+    query.validate()?;
     let filter = ListFilter {
         queue: query.queue,
         state: query.state,
@@ -120,6 +123,7 @@ pub async fn put_schedule<S: JobStore>(
 ) -> ApiResult<Json<CronSchedule>> {
     let Path(name) = name?;
     let Json(request) = body?;
+    request.validate()?;
     Ok(Json(
         state
             .store

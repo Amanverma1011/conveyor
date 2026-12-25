@@ -244,3 +244,13 @@ async fn nul_characters_are_rejected_as_bad_requests() {
     let reply = call(&app, "PUT", "/v1/schedules/nul-test", Some(schedule), &[]).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn validation_errors_name_the_field() {
+    let (app, _) = app().await;
+    let body = json!({ "queue": queue(), "kind": "k", "priority": 1000 });
+    let reply = call(&app, "POST", "/v1/jobs", Some(body), &[]).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let message = reply.body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("priority"), "{message}");
+}

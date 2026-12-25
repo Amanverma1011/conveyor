@@ -63,6 +63,12 @@ impl From<CoreError> for ApiError {
     }
 }
 
+impl From<garde::Report> for ApiError {
+    fn from(report: garde::Report) -> Self {
+        Self::bad_request(report.to_string())
+    }
+}
+
 impl From<axum::extract::rejection::JsonRejection> for ApiError {
     fn from(rejection: axum::extract::rejection::JsonRejection) -> Self {
         Self::bad_request(rejection.body_text())
