@@ -26,6 +26,21 @@ pub struct WorkerConfig {
 }
 
 impl WorkerConfig {
+    /// Rejects settings that would start a worker that can never run a job.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        if self.concurrency == 0 {
+            return Err(CoreError::validation(
+                "worker concurrency must be at least 1",
+            ));
+        }
+        if self.claim_batch == 0 {
+            return Err(CoreError::validation(
+                "worker claim batch must be at least 1",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn new(queue: impl Into<String>, worker_id: impl Into<String>) -> Self {
         Self {
             queue: queue.into(),
@@ -58,14 +73,15 @@ enum Attempt {
 }
 
 impl<S: JobStore> Worker<S> {
-    pub fn new(store: Arc<S>, handlers: Handlers, config: WorkerConfig) -> Self {
-        assert!(config.concurrency > 0, "concurrency must be positive");
-        Self {
+    /// Fails if `config` is invalid (see [`WorkerConfig::validate`]).
+    pub fn new(store: Arc<S>, handlers: Handlers, config: WorkerConfig) -> Result<Self, CoreError> {
+        config.validate()?;
+        Ok(Self {
             store,
             handlers: Arc::new(handlers),
             config,
             wake: Arc::new(Notify::new()),
-        }
+        })
     }
 
     pub fn queue(&self) -> &str {
@@ -257,5 +273,26 @@ async fn run_with_lease<S: JobStore>(
                 Err(error) => tracing::warn!(job_id = %job.id, %error, "heartbeat failed; will retry"),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorkerConfig;
+
+    #[test]
+    fn zero_concurrency_or_claim_batch_is_rejected() {
+        let config = WorkerConfig::new("q", "w");
+        assert!(config.validate().is_ok());
+        let idle = WorkerConfig {
+            claim_batch: 0,
+            ..config.clone()
+        };
+        assert!(idle.validate().is_err());
+        let stuck = WorkerConfig {
+            concurrency: 0,
+            ..config
+        };
+        assert!(stuck.validate().is_err());
     }
 }

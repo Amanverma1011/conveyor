@@ -30,7 +30,7 @@ fn start(
     config: WorkerConfig,
     shutdown: &CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
-    let worker = Worker::new(Arc::clone(store), handlers, config);
+    let worker = Worker::new(Arc::clone(store), handlers, config).expect("valid worker config");
     let _listener = conveyor_postgres::spawn_wakeup_listener(
         store.pool().clone(),
         worker.queue().to_owned(),

@@ -98,7 +98,7 @@ let handlers = Handlers::new()
         Ok(())
     });
 
-let worker = Worker::new(store, handlers, WorkerConfig::new("emails", pod_name));
+let worker = Worker::new(store, handlers, WorkerConfig::new("emails", pod_name))?;
 spawn_wakeup_listener(pool, "emails".into(), worker.wake_handle());
 worker.run(shutdown_token).await;                        // drains on SIGTERM
 ```

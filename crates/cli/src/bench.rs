@@ -76,7 +76,7 @@ async fn throughput(
     tracing::info!(workers = args.workers, "throughput run: draining");
     let started = Instant::now();
     let shutdown = CancellationToken::new();
-    let workers = spawn_workers(pool, store, &queue, args, &shutdown);
+    let workers = spawn_workers(pool, store, &queue, args, &shutdown)?;
     wait_until_done(pool, &queue, args.jobs, Duration::from_secs(600)).await?;
     let drain_secs = started.elapsed().as_secs_f64();
     stop(workers, shutdown).await;
@@ -97,7 +97,7 @@ async fn latency(
 ) -> anyhow::Result<[f64; 3]> {
     let queue = bench_queue("lat");
     let shutdown = CancellationToken::new();
-    let workers = spawn_workers(pool, store, &queue, args, &shutdown);
+    let workers = spawn_workers(pool, store, &queue, args, &shutdown)?;
     tokio::time::sleep(Duration::from_millis(500)).await; // let listeners subscribe
 
     tracing::info!(
@@ -144,25 +144,27 @@ fn spawn_workers(
     queue: &str,
     args: &BenchArgs,
     shutdown: &CancellationToken,
-) -> Vec<tokio::task::JoinHandle<()>> {
-    (0..args.workers)
-        .flat_map(|i| {
-            let config = WorkerConfig {
-                concurrency: args.concurrency,
-                claim_batch: args.claim_batch,
-                poll_interval: Duration::from_millis(500),
-                ..WorkerConfig::new(queue, format!("bench-{i}"))
-            };
-            let handlers = Handlers::new().register("demo.noop", |_| async { Ok(()) });
-            let worker = Worker::new(Arc::clone(store), handlers, config);
-            let listener = conveyor_postgres::spawn_wakeup_listener(
-                pool.clone(),
-                queue.to_owned(),
-                worker.wake_handle(),
-            );
-            [tokio::spawn(worker.run(shutdown.clone())), listener]
-        })
-        .collect()
+) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>> {
+    let mut tasks = Vec::with_capacity(args.workers * 2);
+    for i in 0..args.workers {
+        let config = WorkerConfig {
+            concurrency: args.concurrency,
+            claim_batch: args.claim_batch,
+            poll_interval: Duration::from_millis(500),
+            ..WorkerConfig::new(queue, format!("bench-{i}"))
+        };
+        let handlers = Handlers::new().register("demo.noop", |_| async { Ok(()) });
+        let worker = Worker::new(Arc::clone(store), handlers, config)
+            .context("invalid worker configuration")?;
+        let listener = conveyor_postgres::spawn_wakeup_listener(
+            pool.clone(),
+            queue.to_owned(),
+            worker.wake_handle(),
+        );
+        tasks.push(tokio::spawn(worker.run(shutdown.clone())));
+        tasks.push(listener);
+    }
+    Ok(tasks)
 }
 
 async fn stop(tasks: Vec<tokio::task::JoinHandle<()>>, shutdown: CancellationToken) {

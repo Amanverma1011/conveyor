@@ -100,7 +100,8 @@ async fn work(pool: sqlx::PgPool, args: WorkArgs) -> anyhow::Result<()> {
         shutdown_grace: Duration::from_secs(args.shutdown_grace_secs),
         ..WorkerConfig::new(&args.queue, args.worker_id())
     };
-    let worker = Worker::new(store, demo::handlers(), config);
+    let worker =
+        Worker::new(store, demo::handlers(), config).context("invalid worker configuration")?;
     let listener =
         conveyor_postgres::spawn_wakeup_listener(pool, args.queue.clone(), worker.wake_handle());
     let ops = tokio::spawn(telemetry::serve_ops(
