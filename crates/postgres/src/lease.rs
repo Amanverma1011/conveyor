@@ -1,0 +1,245 @@
+//! The lease protocol: claim, heartbeat, complete, fail and reaping. Every
+//! worker write is conditional on the lease token and `state = 'running'`.
+
+use std::time::Duration;
+
+use conveyor_core::{
+    CoreError, FailureKind, FailureOutcome, Job, JobState, Lease, Result, RetryPolicy,
+    decide_failure,
+};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::rows::{JobRow, into_jobs};
+use crate::store::{db, secs};
+
+/// Longest error message stored per attempt. Handlers can return huge errors (a
+/// whole HTTP body); the row should not grow without bound.
+const MAX_ERROR_BYTES: usize = 4096;
+
+/// Makes a handler error storable: drops NUL characters, which Postgres `text`
+/// rejects (an echoed binary body would otherwise block recording the failure),
+/// and cuts the result to at most `MAX_ERROR_BYTES` without splitting a character.
+fn sanitize_error(message: &str) -> String {
+    let mut clean: String = message.chars().filter(|&c| c != '\0').collect();
+    if clean.len() > MAX_ERROR_BYTES {
+        let mut end = MAX_ERROR_BYTES;
+        while !clean.is_char_boundary(end) {
+            end -= 1;
+        }
+        clean.truncate(end);
+    }
+    clean
+}
+
+pub(crate) async fn claim(
+    pool: &PgPool,
+    queue: &str,
+    worker_id: &str,
+    limit: u32,
+    lease_for: Duration,
+) -> Result<Vec<Job>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    // SKIP LOCKED: concurrent claimers skip rows another transaction has locked
+    // instead of queueing behind it, so N workers take N different batches in
+    // parallel. The new lease token fences this attempt.
+    let rows: Vec<JobRow> = sqlx::query_as(
+        r"
+        with next as (
+            select id from jobs
+            where queue = $1 and state = 'available' and run_at <= now()
+            order by priority desc, run_at, id
+            limit $2
+            for update skip locked
+        )
+        update jobs j
+           set state = 'running',
+               attempt = j.attempt + 1,
+               lease_token = gen_random_uuid(),
+               lease_expires_at = now() + make_interval(secs => $4),
+               locked_by = $3,
+               started_at = now()
+          from next
+         where j.id = next.id
+        returning j.*
+        ",
+    )
+    .bind(queue)
+    .bind(i64::from(limit))
+    .bind(worker_id)
+    .bind(secs(lease_for))
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let mut jobs = into_jobs(rows)?;
+    // UPDATE ... RETURNING does not keep the CTE's order.
+    jobs.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.run_at.cmp(&b.run_at)));
+    Ok(jobs)
+}
+
+pub(crate) async fn heartbeat(pool: &PgPool, lease: Lease, lease_for: Duration) -> Result<()> {
+    let updated = sqlx::query(
+        r"
+        update jobs set lease_expires_at = now() + make_interval(secs => $3)
+        where id = $1 and lease_token = $2 and state = 'running'
+        ",
+    )
+    .bind(lease.job_id)
+    .bind(lease.token)
+    .bind(secs(lease_for))
+    .execute(pool)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    if updated == 1 {
+        Ok(())
+    } else {
+        Err(CoreError::LeaseLost)
+    }
+}
+
+pub(crate) async fn complete(pool: &PgPool, lease: Lease) -> Result<()> {
+    let updated = sqlx::query(
+        r"
+        update jobs
+           set state = 'succeeded', finished_at = now(),
+               lease_token = null, lease_expires_at = null, locked_by = null
+         where id = $1 and lease_token = $2 and state = 'running'
+        ",
+    )
+    .bind(lease.job_id)
+    .bind(lease.token)
+    .execute(pool)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    if updated == 1 {
+        Ok(())
+    } else {
+        Err(CoreError::LeaseLost)
+    }
+}
+
+pub(crate) async fn fail(
+    pool: &PgPool,
+    lease: Lease,
+    error: &str,
+    outcome: FailureOutcome,
+) -> Result<()> {
+    let (state, retry_in_secs) = match outcome {
+        FailureOutcome::RetryAfter(delay) => (JobState::Available, Some(secs(delay))),
+        FailureOutcome::Dead => (JobState::Dead, None),
+    };
+    let updated = sqlx::query(
+        r"
+        update jobs
+           set state = $3,
+               run_at = case when $4::float8 is null then run_at else now() + make_interval(secs => $4) end,
+               finished_at = case when $3 = 'dead' then now() end,
+               last_error = $5,
+               lease_token = null, lease_expires_at = null, locked_by = null
+         where id = $1 and lease_token = $2 and state = 'running'
+        ",
+    )
+    .bind(lease.job_id)
+    .bind(lease.token)
+    .bind(state.as_str())
+    .bind(retry_in_secs)
+    .bind(sanitize_error(error))
+    .execute(pool)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    if updated == 1 {
+        Ok(())
+    } else {
+        Err(CoreError::LeaseLost)
+    }
+}
+
+pub(crate) async fn reap_expired(pool: &PgPool, policy: &RetryPolicy, limit: u32) -> Result<u64> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    // Lock the expired rows so two reapers (one per API replica) never process
+    // the same job. A worker that comes back late is fenced by the cleared token.
+    let expired: Vec<(Uuid, i32, i32)> = sqlx::query_as(
+        r"
+        select id, attempt, max_attempts from jobs
+        where state = 'running' and lease_expires_at < now()
+        order by lease_expires_at
+        limit $1
+        for update skip locked
+        ",
+    )
+    .bind(i64::from(limit))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    if expired.is_empty() {
+        return Ok(0);
+    }
+
+    let mut ids = Vec::with_capacity(expired.len());
+    let mut states = Vec::with_capacity(expired.len());
+    let mut delays = Vec::with_capacity(expired.len());
+    for (id, attempt, max_attempts) in expired {
+        let outcome = decide_failure(
+            attempt,
+            max_attempts,
+            FailureKind::Retryable,
+            policy,
+            rand::random(),
+        );
+        ids.push(id);
+        match outcome {
+            FailureOutcome::RetryAfter(delay) => {
+                states.push(JobState::Available.as_str());
+                delays.push(Some(secs(delay)));
+            }
+            FailureOutcome::Dead => {
+                states.push(JobState::Dead.as_str());
+                delays.push(None);
+            }
+        }
+    }
+
+    let reaped = sqlx::query(
+        r"
+        update jobs j
+           set state = u.state,
+               run_at = case when u.delay is null then j.run_at else now() + make_interval(secs => u.delay) end,
+               finished_at = case when u.state = 'dead' then now() end,
+               last_error = 'lease expired: the worker crashed, was killed or stopped heartbeating',
+               lease_token = null, lease_expires_at = null, locked_by = null
+          from unnest($1::uuid[], $2::text[], $3::float8[]) as u(id, state, delay)
+         where j.id = u.id
+        ",
+    )
+    .bind(&ids)
+    .bind(&states)
+    .bind(&delays)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    tx.commit().await.map_err(db)?;
+    Ok(reaped)
+}
+#[cfg(test)]
+mod tests {
+    use super::sanitize_error;
+
+    #[test]
+    fn truncation_respects_char_boundaries() {
+        let message = "é".repeat(5000);
+        let cut = sanitize_error(&message);
+        assert!(cut.len() <= super::MAX_ERROR_BYTES);
+        assert!(cut.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn nul_characters_are_dropped() {
+        assert_eq!(sanitize_error("bad\0body\0"), "badbody");
+    }
+}

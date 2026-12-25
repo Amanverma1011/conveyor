@@ -1,0 +1,129 @@
+//! Enqueueing jobs, one at a time or in bulk.
+
+use chrono::{DateTime, Utc};
+use conveyor_core::{CoreError, EnqueueOutcome, Job, NewJob, Result};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::rows::{InsertedRow, JobRow};
+use crate::store::{db, notify, secs};
+
+/// Inserts `job` unless its idempotency key is taken. Returns the job and whether
+/// it is ready to run now.
+pub(crate) async fn insert_job(
+    tx: &mut Transaction<'_, Postgres>,
+    job: &NewJob,
+) -> Result<Option<(Job, bool)>> {
+    let row: Option<InsertedRow> = sqlx::query_as(
+        r"
+        insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, idempotency_key)
+        values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, now() + make_interval(secs => $10::float8), now()), $9)
+        on conflict (queue, idempotency_key) where idempotency_key is not null do nothing
+        returning *, run_at <= now() as ready
+        ",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&job.queue)
+    .bind(&job.kind)
+    .bind(&job.payload)
+    .bind(job.priority)
+    .bind(job.max_attempts)
+    .bind(job.timeout_secs)
+    .bind(job.run_at)
+    .bind(&job.idempotency_key)
+    .bind(job.delay.map(secs))
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    row.map(|row| Ok((Job::try_from(row.job)?, row.ready)))
+        .transpose()
+}
+
+pub(crate) async fn enqueue(pool: &PgPool, job: NewJob) -> Result<EnqueueOutcome> {
+    job.validate()?;
+    let mut tx = pool.begin().await.map_err(db)?;
+
+    if let Some((created, ready)) = insert_job(&mut tx, &job).await? {
+        if ready {
+            notify(&mut tx, &created.queue).await?;
+        }
+        tx.commit().await.map_err(db)?;
+        return Ok(EnqueueOutcome::Created(created));
+    }
+
+    // The insert hit the idempotency index. If a concurrent insert of the same
+    // key was in flight, Postgres made us wait for it to commit, so the winner
+    // is visible to this next statement.
+    let existing: Option<JobRow> =
+        sqlx::query_as("select * from jobs where queue = $1 and idempotency_key = $2")
+            .bind(&job.queue)
+            .bind(&job.idempotency_key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    match existing {
+        Some(row) => Ok(EnqueueOutcome::Duplicate(row.try_into()?)),
+        None => Err(CoreError::Conflict(
+            "idempotency key is in use but its job disappeared; retry the request".into(),
+        )),
+    }
+}
+
+pub(crate) async fn enqueue_many(pool: &PgPool, jobs: Vec<NewJob>) -> Result<u64> {
+    if jobs.is_empty() {
+        return Ok(0);
+    }
+    for job in &jobs {
+        job.validate()?;
+        if job.idempotency_key.is_some() {
+            return Err(CoreError::validation(
+                "enqueue_many does not take idempotency keys",
+            ));
+        }
+    }
+    let ids: Vec<Uuid> = jobs.iter().map(|_| Uuid::new_v4()).collect();
+    let queues: Vec<&str> = jobs.iter().map(|j| j.queue.as_str()).collect();
+    let kinds: Vec<&str> = jobs.iter().map(|j| j.kind.as_str()).collect();
+    let payloads: Vec<&serde_json::Value> = jobs.iter().map(|j| &j.payload).collect();
+    let priorities: Vec<i16> = jobs.iter().map(|j| j.priority).collect();
+    let max_attempts: Vec<i32> = jobs.iter().map(|j| j.max_attempts).collect();
+    let timeouts: Vec<i32> = jobs.iter().map(|j| j.timeout_secs).collect();
+    let run_ats: Vec<Option<DateTime<Utc>>> = jobs.iter().map(|j| j.run_at).collect();
+    let delays: Vec<Option<f64>> = jobs.iter().map(|j| j.delay.map(secs)).collect();
+
+    let mut tx = pool.begin().await.map_err(db)?;
+    // One round trip for the whole batch: arrays are unnested server-side. The
+    // database clock decides which queues have a job ready now.
+    let (inserted, wake): (i64, Vec<String>) = sqlx::query_as(
+        r"
+        with inserted as (
+            insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at)
+            select id, queue, kind, payload, priority, max_attempts, timeout_secs,
+                   coalesce(run_at, now() + make_interval(secs => delay), now())
+            from unnest($1::uuid[], $2::text[], $3::text[], $4::jsonb[], $5::int2[], $6::int4[], $7::int4[], $8::timestamptz[], $9::float8[])
+                 as t(id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, delay)
+            returning queue, run_at
+        )
+        select count(*), coalesce(array_agg(distinct queue) filter (where run_at <= now()), '{}')
+        from inserted
+        ",
+    )
+    .bind(&ids)
+    .bind(&queues)
+    .bind(&kinds)
+    .bind(&payloads)
+    .bind(&priorities)
+    .bind(&max_attempts)
+    .bind(&timeouts)
+    .bind(&run_ats)
+    .bind(&delays)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    for queue in &wake {
+        notify(&mut tx, queue).await?;
+    }
+    tx.commit().await.map_err(db)?;
+    Ok(inserted as u64)
+}
