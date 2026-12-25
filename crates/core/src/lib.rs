@@ -10,13 +10,14 @@ mod cron_schedule;
 mod error;
 mod job;
 mod retry;
+mod stats;
 mod store;
 
 pub use cron_schedule::{CronSchedule, NewCronSchedule, next_fire_after, normalize_cron_expr};
 pub use error::{CoreError, Result};
 pub use job::{
-    EnqueueOutcome, Job, JobState, Lease, ListFilter, NewJob, QueueStats, limits,
-    validate_queue_name,
+    EnqueueOutcome, Job, JobState, Lease, ListFilter, NewJob, limits, validate_queue_name,
 };
 pub use retry::{FailureKind, FailureOutcome, RetryPolicy, decide_failure};
+pub use stats::{QueueGauges, QueueStats};
 pub use store::JobStore;

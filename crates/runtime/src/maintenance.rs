@@ -114,7 +114,7 @@ async fn purge<S: JobStore>(store: &S, config: &MaintenanceConfig) {
 
 async fn observe<S: JobStore>(store: &S, config: &MaintenanceConfig) {
     for queue in &config.observe_queues {
-        match store.stats(queue).await {
+        match store.gauges(queue).await {
             Ok(stats) => {
                 let label = queue.clone();
                 metrics::gauge!("conveyor_queue_ready", "queue" => label.clone())

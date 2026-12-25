@@ -367,21 +367,6 @@ impl ListFilter {
     }
 }
 
-/// Point-in-time counts for one queue. `ready` is what autoscalers should watch:
-/// jobs that could run right now but have no worker yet.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct QueueStats {
-    pub queue: String,
-    pub ready: i64,
-    pub scheduled: i64,
-    pub running: i64,
-    pub succeeded: i64,
-    pub dead: i64,
-    pub cancelled: i64,
-    /// Age of the oldest ready job: how far behind the workers are.
-    pub oldest_ready_age_secs: Option<f64>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

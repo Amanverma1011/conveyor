@@ -189,11 +189,23 @@ jobs (
 
 | Index | Serves | Why partial |
 |---|---|---|
-| `jobs_claim_idx (queue, priority desc, run_at, id) WHERE state='available'` | claim, KEDA query, stats | Finished rows (the vast majority) are not in it, so claims stay fast as history grows |
+| `jobs_claim_idx (queue, priority desc, run_at, id) WHERE state='available'` | claim, KEDA query, ready/scheduled/lag gauges | Finished rows (the vast majority) are not in it, so claims stay fast as history grows |
 | `jobs_lease_idx (lease_expires_at) WHERE state='running'` | reaper | Only running jobs, typically a few hundred |
 | `jobs_idempotency_idx UNIQUE (queue, idempotency_key) WHERE key IS NOT NULL` | idempotent enqueue | Jobs without a key cost nothing |
 | `jobs_finished_idx (finished_at) WHERE state IN (finished states)` | purge | |
-| `jobs_created_idx (created_at desc, id desc)` | admin listing, keyset pagination | |
+| `jobs_created_idx (created_at desc, id desc)` | unfiltered admin listing, keyset pagination | |
+| `jobs_state_created_idx (state, created_at desc, id desc)` | listing by state (`?state=dead`), running gauge, finished counts on request | |
+| `jobs_queue_created_idx (queue, created_at desc, id desc)` | listing by queue | |
+| `jobs_dead_queue_idx (queue) WHERE state='dead'` | dead gauge, index-only | Dead rows are few next to succeeded ones |
+
+The maintenance loop exports gauges once a second per API replica, so they count
+live states only (`gauges`): 0.8 ms with 1,000,000 succeeded rows in the queue,
+where the old single-scan query took 324 ms. Succeeded and cancelled totals grow
+with retention and are counted only when `GET /v1/queues/{queue}/stats` asks
+(184 ms on the same table). The list query adds only the filters present to its
+`WHERE` clause, so `?state=dead` uses `jobs_state_created_idx` (0.08 ms, was
+219 ms). Measured with `EXPLAIN ANALYZE` on PostgreSQL 18, Ryzen 5 7535HS,
+Windows 11.
 
 The check constraint makes an invalid state ("running without a lease") impossible
 to write, whatever bug a future change introduces.

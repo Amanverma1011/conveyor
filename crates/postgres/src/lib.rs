@@ -7,6 +7,7 @@
 
 mod listener;
 mod rows;
+mod stats;
 mod store;
 
 pub use listener::{NOTIFY_CHANNEL, spawn_wakeup_listener};

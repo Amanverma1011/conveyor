@@ -3,10 +3,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use conveyor_core::{
     CoreError, CronSchedule, EnqueueOutcome, FailureKind, FailureOutcome, Job, JobState, JobStore,
-    Lease, ListFilter, NewCronSchedule, NewJob, QueueStats, Result, RetryPolicy, decide_failure,
-    next_fire_after, validate_queue_name,
+    Lease, ListFilter, NewCronSchedule, NewJob, QueueGauges, QueueStats, Result, RetryPolicy,
+    decide_failure, next_fire_after, validate_queue_name,
 };
-use sqlx::{Acquire, PgPool, Postgres, Transaction};
+use sqlx::{Acquire, PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use crate::listener::NOTIFY_CHANNEL;
@@ -31,7 +31,7 @@ impl PgJobStore {
     }
 }
 
-fn db(error: sqlx::Error) -> CoreError {
+pub(crate) fn db(error: sqlx::Error) -> CoreError {
     CoreError::Store(Box::new(error))
 }
 
@@ -238,25 +238,32 @@ impl JobStore for PgJobStore {
         if let Some(queue) = &filter.queue {
             validate_queue_name(queue)?;
         }
-        // Keyset pagination: "older than the cursor row" stays fast on page 1000,
-        // where OFFSET would scan and throw away every earlier row.
-        let rows: Vec<JobRow> = sqlx::query_as(
-            r"
-            select * from jobs
-            where ($1::text is null or queue = $1)
-              and ($2::text is null or state = $2)
-              and ($3::uuid is null or (created_at, id) < (select created_at, id from jobs where id = $3))
-            order by created_at desc, id desc
-            limit $4
-            ",
-        )
-        .bind(&filter.queue)
-        .bind(filter.state.map(JobState::as_str))
-        .bind(filter.before)
-        .bind(i64::from(filter.effective_limit()))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
+        // only the filters present go into the WHERE clause: `$1 is null or ...`
+        // hides which index applies and defeats generic plans. Keyset pagination:
+        // "older than the cursor row" stays fast on page 1000, where OFFSET would
+        // scan and throw away every earlier row.
+        let mut query =
+            QueryBuilder::<Postgres>::new("--sql list jobs\nselect * from jobs where true");
+        if let Some(queue) = &filter.queue {
+            query.push(" and queue = ").push_bind(queue);
+        }
+        if let Some(state) = filter.state {
+            query.push(" and state = ").push_bind(state.as_str());
+        }
+        if let Some(before) = filter.before {
+            query
+                .push(" and (created_at, id) < (select created_at, id from jobs where id = ")
+                .push_bind(before)
+                .push(")");
+        }
+        query
+            .push(" order by created_at desc, id desc limit ")
+            .push_bind(i64::from(filter.effective_limit()));
+        let rows: Vec<JobRow> = query
+            .build_query_as()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
         into_jobs(rows)
     }
 
@@ -515,34 +522,11 @@ impl JobStore for PgJobStore {
     }
 
     async fn stats(&self, queue: &str) -> Result<QueueStats> {
-        validate_queue_name(queue)?;
-        let row: (i64, i64, i64, i64, i64, i64, Option<f64>) = sqlx::query_as(
-            r"
-            select
-                count(*) filter (where state = 'available' and run_at <= now()),
-                count(*) filter (where state = 'available' and run_at > now()),
-                count(*) filter (where state = 'running'),
-                count(*) filter (where state = 'succeeded'),
-                count(*) filter (where state = 'dead'),
-                count(*) filter (where state = 'cancelled'),
-                extract(epoch from now() - min(run_at) filter (where state = 'available' and run_at <= now()))::float8
-            from jobs where queue = $1
-            ",
-        )
-        .bind(queue)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(db)?;
-        Ok(QueueStats {
-            queue: queue.to_owned(),
-            ready: row.0,
-            scheduled: row.1,
-            running: row.2,
-            succeeded: row.3,
-            dead: row.4,
-            cancelled: row.5,
-            oldest_ready_age_secs: row.6,
-        })
+        crate::stats::stats(&self.pool, queue).await
+    }
+
+    async fn gauges(&self, queue: &str) -> Result<QueueGauges> {
+        crate::stats::gauges(&self.pool, queue).await
     }
 
     async fn upsert_schedule(&self, schedule: NewCronSchedule) -> Result<CronSchedule> {

@@ -6,8 +6,9 @@ use uuid::Uuid;
 
 use crate::cron_schedule::{CronSchedule, NewCronSchedule};
 use crate::error::Result;
-use crate::job::{EnqueueOutcome, Job, Lease, ListFilter, NewJob, QueueStats};
+use crate::job::{EnqueueOutcome, Job, Lease, ListFilter, NewJob};
 use crate::retry::{FailureOutcome, RetryPolicy};
+use crate::stats::{QueueGauges, QueueStats};
 
 /// The storage port. The runtime and the API are written against this trait only;
 /// `conveyor-postgres` is the production adapter.
@@ -73,7 +74,12 @@ pub trait JobStore: Send + Sync + 'static {
         limit: u32,
     ) -> impl Future<Output = Result<u64>> + Send;
 
+    /// Full counts including finished jobs. Cost grows with retained rows: serve it
+    /// on request, do not poll it.
     fn stats(&self, queue: &str) -> impl Future<Output = Result<QueueStats>> + Send;
+
+    /// Live counts only, cheap enough to export every second.
+    fn gauges(&self, queue: &str) -> impl Future<Output = Result<QueueGauges>> + Send;
 
     fn upsert_schedule(
         &self,
