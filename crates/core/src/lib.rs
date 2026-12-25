@@ -9,15 +9,15 @@ mod cron_dow;
 mod cron_schedule;
 mod error;
 mod job;
+mod new_job;
 mod retry;
 mod stats;
 mod store;
 
 pub use cron_schedule::{CronSchedule, NewCronSchedule, next_fire_after, normalize_cron_expr};
 pub use error::{CoreError, Result};
-pub use job::{
-    EnqueueOutcome, Job, JobState, Lease, ListFilter, NewJob, limits, validate_queue_name,
-};
+pub use job::{EnqueueOutcome, Job, JobState, Lease, ListFilter, limits};
+pub use new_job::{NewJob, validate_queue_name};
 pub use retry::{FailureKind, FailureOutcome, RetryPolicy, decide_failure};
 pub use stats::{QueueGauges, QueueStats};
 pub use store::JobStore;

@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 use crate::cron_schedule::{CronSchedule, NewCronSchedule};
 use crate::error::Result;
-use crate::job::{EnqueueOutcome, Job, Lease, ListFilter, NewJob};
+use crate::job::{EnqueueOutcome, Job, Lease, ListFilter};
+use crate::new_job::NewJob;
 use crate::retry::{FailureOutcome, RetryPolicy};
 use crate::stats::{QueueGauges, QueueStats};
 

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cron_dow::translate_day_of_week;
 use crate::error::{CoreError, Result};
-use crate::job::{NewJob, validate_queue_name};
+use crate::new_job::{NewJob, validate_queue_name};
 
 /// A recurring job definition. Every replica's maintenance loop looks for due
 /// schedules; the store makes sure each tick produces exactly one job.
