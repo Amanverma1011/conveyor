@@ -3,13 +3,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use conveyor_core::{
     CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, Job, JobStore, Lease, ListFilter,
-    NewCronSchedule, NewJob, QueueGauges, QueueStats, Result, RetryPolicy,
+    NewCronSchedule, NewJob, QueueGauges, QueueStats, Result, RetryPolicy, WorkerSession,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::listener::NOTIFY_CHANNEL;
-use crate::{enqueue, jobs, lease, schedules};
+use crate::{enqueue, jobs, lease, presence, schedules};
 
 #[derive(Clone)]
 pub struct PgJobStore {
@@ -132,6 +132,22 @@ impl JobStore for PgJobStore {
 
     async fn gauges(&self, queue: &str) -> Result<QueueGauges> {
         crate::stats::gauges(&self.pool, queue).await
+    }
+
+    async fn announce_worker(&self, session: &WorkerSession) -> Result<()> {
+        presence::announce(&self.pool, session).await
+    }
+
+    async fn forget_worker(&self, session_id: Uuid) -> Result<()> {
+        presence::forget(&self.pool, session_id).await
+    }
+
+    async fn purge_workers(&self, silent_for: Duration) -> Result<u64> {
+        presence::purge(&self.pool, silent_for).await
+    }
+
+    async fn unclaimed(&self, queue: &str) -> Result<i64> {
+        presence::unclaimed(&self.pool, queue).await
     }
 
     async fn upsert_schedule(&self, schedule: NewCronSchedule) -> Result<CronSchedule> {

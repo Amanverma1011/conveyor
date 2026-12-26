@@ -10,6 +10,7 @@ mod cron_schedule;
 mod error;
 mod job;
 mod new_job;
+mod presence;
 mod retry;
 mod stats;
 mod store;
@@ -20,6 +21,7 @@ pub use cron_schedule::{
 pub use error::{CoreError, Result};
 pub use job::{EnqueueOutcome, Job, JobState, Lease, ListFilter, limits};
 pub use new_job::{NewJob, validate_queue_name};
+pub use presence::{Transport, WorkerSession};
 pub use retry::{FailureKind, FailureOutcome, RetryPolicy, decide_failure};
 pub use stats::{QueueGauges, QueueStats};
 pub use store::JobStore;

@@ -8,6 +8,7 @@ use crate::cron_schedule::{CronSchedule, NewCronSchedule};
 use crate::error::Result;
 use crate::job::{EnqueueOutcome, Job, Lease, ListFilter};
 use crate::new_job::NewJob;
+use crate::presence::WorkerSession;
 use crate::retry::{FailureOutcome, RetryPolicy};
 use crate::stats::{QueueGauges, QueueStats};
 
@@ -46,9 +47,8 @@ pub trait JobStore: Send + Sync + 'static {
         lease_for: Duration,
     ) -> impl Future<Output = Result<Vec<Job>>> + Send;
 
-    /// Like [`JobStore::claim`], but only jobs whose kind is in `kinds`. For
-    /// workers that announce what they can run (WebSocket workers), so a job is
-    /// never leased to a worker that cannot run it.
+    /// Like [`JobStore::claim`], but only jobs whose kind is in `kinds`. Workers use
+    /// this one, so a job is never leased to a worker that cannot run it.
     fn claim_kinds(
         &self,
         queue: &str,
@@ -112,6 +112,21 @@ pub trait JobStore: Send + Sync + 'static {
 
     /// Live counts only, cheap enough to export every second.
     fn gauges(&self, queue: &str) -> impl Future<Output = Result<QueueGauges>> + Send;
+
+    /// Records that a worker is running and which kinds it takes. Repeated every
+    /// [`WorkerSession::ANNOUNCE_EVERY`]; a session silent for
+    /// [`WorkerSession::LIVE_FOR`] stops counting.
+    fn announce_worker(&self, session: &WorkerSession) -> impl Future<Output = Result<()>> + Send;
+
+    /// Removes a session: its worker takes no more jobs.
+    fn forget_worker(&self, session_id: Uuid) -> impl Future<Output = Result<()>> + Send;
+
+    /// Deletes sessions silent for longer than `silent_for` (crashed workers).
+    fn purge_workers(&self, silent_for: Duration) -> impl Future<Output = Result<u64>> + Send;
+
+    /// Ready jobs in `queue` whose kind no live worker takes. Reads every ready job,
+    /// so export it less often than [`JobStore::gauges`].
+    fn unclaimed(&self, queue: &str) -> impl Future<Output = Result<i64>> + Send;
 
     fn upsert_schedule(
         &self,

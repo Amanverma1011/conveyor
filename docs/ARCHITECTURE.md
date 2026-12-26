@@ -181,6 +181,20 @@ numbering (Sunday = 1), so `1-5` ran Sunday to Thursday. `conveyor migrate` rewr
 them to standard numbering and logs each schedule whose days change. A schedule it
 cannot read is logged and left alone.
 
+## Worker sessions
+
+Every worker, in-process or on a WebSocket, writes a row to `worker_sessions` with
+the kinds it can run, refreshes it every 5 s and deletes it when it stops claiming.
+A session silent for 15 s no longer counts. Claims never read this table; it only
+feeds `conveyor_queue_unclaimed`.
+
+Workers from a release without this table do not announce themselves. During the
+first rollout their kinds count as unclaimed until the new workers are up.
+
+The kind filter runs on the rows the claim index returns. A large backlog of kinds
+nobody runs is therefore read on every claim: 36 ms with 200,000 such jobs ready
+(PostgreSQL 18, Linux container).
+
 ## Data model
 
 ```sql
@@ -275,6 +289,7 @@ Postgres stops receiving traffic.
 | Worker process crashes mid-job | Lease expires within the worker's lease (10 s by default), whatever the job's `timeout_secs`; reaper sets the job back to `available` with backoff; another worker runs it (attempt + 1) |
 | Worker pauses past its lease, then resumes | Its heartbeat/complete returns `LeaseLost`; it drops its result. The new owner's result stands |
 | A WebSocket worker's lease cannot be renewed in time, or is lost | The session drops the job and sends `cancel`; the reaper retries it |
+| No worker has a handler for a kind | The job waits with its attempts intact and shows in `conveyor_queue_unclaimed` |
 | Handler panics | Caught as a task `JoinError`; recorded as a retryable failure |
 | Handler hangs | Aborted at `timeout_secs`; retryable failure |
 | Heartbeats keep failing (database slow or unreachable) | The worker abandons the attempt once its lease would have expired, since the reaper may already have handed the job to another worker |
@@ -296,6 +311,7 @@ Metrics (Prometheus, `/metrics` on API `:8080` and workers `:9090`):
 | `conveyor_worker_in_flight{queue}` | gauge | saturation per pod |
 | `conveyor_queue_ready / scheduled / running / dead{queue}` | gauge | backlog |
 | `conveyor_queue_lag_seconds{queue}` | gauge | age of the oldest ready job: the alerting metric |
+| `conveyor_queue_unclaimed{queue}` | gauge | ready jobs whose kind no live worker takes; refreshed every 15 s |
 | `conveyor_reaped_total`, `conveyor_cron_fired_total`, `conveyor_purged_total` | counter | maintenance health |
 
 The `kind` label is the job's kind only if the worker has a handler for it, and

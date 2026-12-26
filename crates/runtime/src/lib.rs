@@ -6,6 +6,7 @@
 mod attempt;
 mod handler;
 pub mod maintenance;
+mod presence;
 mod worker;
 
 pub use handler::{HandlerResult, Handlers, JobContext, JobError};

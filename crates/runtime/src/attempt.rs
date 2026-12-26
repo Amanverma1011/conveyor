@@ -43,9 +43,8 @@ pub(crate) async fn execute<S: JobStore>(
     let clock = Instant::now();
     let attempt = match handler {
         Some(handler) => run_with_lease(store.as_ref(), handler, &job, lease, lease_for).await,
-        // retryable, not permanent: during a rolling deploy an old worker can claim a
-        // kind only the new release knows, and the job must survive until a new
-        // worker takes it.
+        // workers claim only kinds they have a handler for, so this needs a store that
+        // ignores the filter; retryable, so another worker can still run the job
         None => Attempt::Finished(Err(JobError::retryable(format!(
             "no handler registered for kind `{}` on this worker",
             job.kind

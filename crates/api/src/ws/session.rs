@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use conveyor_core::JobStore;
+use conveyor_core::{JobStore, WorkerSession};
 use futures_util::StreamExt;
 use futures_util::stream::SplitStream;
 use tokio::sync::mpsc;
@@ -17,7 +17,7 @@ use super::frames::{Close, write_frames};
 use super::handshake::{self, Hello};
 use super::inflight::{AckResult, Dropped, InFlight};
 use super::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, close};
-use super::{WorkerSocketConfig, WorkerSockets};
+use super::{WorkerSocketConfig, WorkerSockets, presence};
 
 /// How long the writer may take to flush the close frame before it is dropped.
 const CLOSE_FLUSH: Duration = Duration::from_secs(1);
@@ -66,6 +66,7 @@ async fn serve<S: JobStore>(
         credits: hello.credits,
     };
     let mut session = Session {
+        presence: presence::session(session_id, &hello),
         store,
         config,
         hello,
@@ -87,6 +88,7 @@ async fn serve<S: JobStore>(
         &format!("worker disconnected: {}", close.reason),
     )
     .await;
+    presence::forget(store.as_ref(), session_id, config.ping_interval).await;
     sockets.registry.deregister(&hello.worker_id, session_id);
     close
 }
@@ -95,6 +97,7 @@ struct Session<'a, S> {
     store: Arc<S>,
     config: &'a WorkerSocketConfig,
     hello: Hello,
+    presence: WorkerSession,
     out: &'a mpsc::Sender<Message>,
     held: InFlight,
     started: Instant,
@@ -112,6 +115,7 @@ impl<S: JobStore> Session<'_, S> {
         let mut sweep = interval(self.config.sweep_interval);
         let mut renew = interval(self.config.lease / 3);
         let mut poll = interval(self.config.poll_interval);
+        let mut announce = interval(WorkerSession::ANNOUNCE_EVERY);
         let mut drain_until: Option<Instant> = None;
         loop {
             let result = tokio::select! {
@@ -121,6 +125,10 @@ impl<S: JobStore> Session<'_, S> {
                 _ = renew.tick() => {
                     let lost = self.held.renew(self.store.as_ref(), self.config.lease, self.config.ping_interval).await;
                     self.cancel(lost)
+                }
+                _ = announce.tick(), if drain_until.is_none() => {
+                    presence::announce(self.store.as_ref(), &self.presence, self.config.ping_interval).await;
+                    Ok(())
                 }
                 _ = poll.tick(), if drain_until.is_none() => self.claim().await,
                 () = replaced.cancelled() => Err(Close::new(close::REPLACED, "a newer connection took this worker id")),

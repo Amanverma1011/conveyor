@@ -10,6 +10,7 @@ mod jobs;
 mod lease;
 mod legacy_cron;
 mod listener;
+mod presence;
 mod rows;
 mod schedules;
 mod stats;

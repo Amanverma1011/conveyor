@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use conveyor_core::{JobStore, RetryPolicy};
+use conveyor_core::{JobStore, RetryPolicy, WorkerSession};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone)]
@@ -23,6 +23,9 @@ pub struct MaintenanceConfig {
     pub purge_batch: u32,
     /// Purge runs once every this many ticks; it is the least urgent step.
     pub purge_every: u32,
+    /// Ready jobs with no registered worker are counted once every this many ticks:
+    /// the count reads every ready job.
+    pub unclaimed_every: u32,
     pub retry: RetryPolicy,
     /// Queues whose depth is exported as Prometheus gauges.
     pub observe_queues: Vec<String>,
@@ -38,6 +41,7 @@ impl Default for MaintenanceConfig {
             dead_retention: None,
             purge_batch: 5_000,
             purge_every: 60,
+            unclaimed_every: 15,
             retry: RetryPolicy::default(),
             observe_queues: Vec::new(),
         }
@@ -66,6 +70,9 @@ pub async fn run_maintenance<S: JobStore>(
             purge(store.as_ref(), &config).await;
         }
         observe(store.as_ref(), &config).await;
+        if tick.is_multiple_of(u64::from(config.unclaimed_every.max(1))) {
+            observe_unclaimed(store.as_ref(), &config).await;
+        }
     }
     tracing::info!("maintenance stopped");
 }
@@ -107,6 +114,10 @@ async fn fire_cron<S: JobStore>(store: &S, config: &MaintenanceConfig) {
 }
 
 async fn purge<S: JobStore>(store: &S, config: &MaintenanceConfig) {
+    // long past the point where a session counts as live
+    if let Err(error) = store.purge_workers(WorkerSession::LIVE_FOR * 4).await {
+        tracing::error!(%error, "worker session purge failed");
+    }
     match store
         .purge_finished(config.retention, config.purge_batch)
         .await
@@ -148,6 +159,20 @@ async fn observe<S: JobStore>(store: &S, config: &MaintenanceConfig) {
                     .set(stats.oldest_ready_age_secs.unwrap_or(0.0));
             }
             Err(error) => tracing::warn!(%queue, %error, "could not read queue stats"),
+        }
+    }
+}
+
+/// Exports the ready jobs whose kind no live worker takes. A value that stays above
+/// zero means a deploy forgot a handler or its workers are down.
+async fn observe_unclaimed<S: JobStore>(store: &S, config: &MaintenanceConfig) {
+    for queue in &config.observe_queues {
+        match store.unclaimed(queue).await {
+            Ok(count) => {
+                metrics::gauge!("conveyor_queue_unclaimed", "queue" => queue.clone())
+                    .set(count as f64);
+            }
+            Err(error) => tracing::warn!(%queue, %error, "could not count unclaimed jobs"),
         }
     }
 }

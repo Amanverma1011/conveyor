@@ -61,11 +61,11 @@ async fn permanent_errors_go_straight_to_dead() {
 }
 
 #[tokio::test]
-async fn unknown_kinds_are_retried_until_a_worker_knows_them() {
+async fn unknown_kinds_wait_untouched_until_a_worker_knows_them() {
     let store = Arc::new(store().await);
     let q = queue();
     let id = store
-        .enqueue(NewJob::new(&q, "new.kind", json!({})).max_attempts(100))
+        .enqueue(NewJob::new(&q, "new.kind", json!({})).max_attempts(1))
         .await
         .unwrap()
         .into_job()
@@ -73,30 +73,41 @@ async fn unknown_kinds_are_retried_until_a_worker_knows_them() {
 
     // an old worker that does not know the kind yet, as in a rolling deploy
     let old = CancellationToken::new();
-    let old_worker = start(&store, Handlers::new(), config(&q, "old"), &old);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let job = store.get(id).await.unwrap();
-        assert_ne!(job.state, JobState::Dead, "unknown kind must not be buried");
-        if job.attempt >= 2 {
-            assert!(job.last_error.unwrap().contains("no handler registered"));
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "job was never retried"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let handlers = Handlers::new().register("old.kind", |_| async { Ok(()) });
+    let old_worker = start(&store, handlers, config(&q, "old"), &old);
+    let known = store
+        .enqueue(NewJob::new(&q, "old.kind", json!({})))
+        .await
+        .unwrap()
+        .into_job()
+        .id;
+    wait_for_state(&store, known, JobState::Succeeded, Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let waiting = store.get(id).await.unwrap();
+    assert_eq!(
+        (waiting.state, waiting.attempt),
+        (JobState::Available, 0),
+        "a worker without the handler used up an attempt"
+    );
+    assert_eq!(store.unclaimed(&q).await.unwrap(), 1);
     old.cancel();
     old_worker.await.unwrap();
 
     let new = CancellationToken::new();
     let handlers = Handlers::new().register("new.kind", |_| async { Ok(()) });
     let new_worker = start(&store, handlers, config(&q, "new"), &new);
-    wait_for_state(&store, id, JobState::Succeeded, Duration::from_secs(10)).await;
+    let done = wait_for_state(&store, id, JobState::Succeeded, Duration::from_secs(10)).await;
+    assert_eq!(done.attempt, 1);
+    assert_eq!(store.unclaimed(&q).await.unwrap(), 0);
     new.cancel();
     new_worker.await.unwrap();
+
+    // a stopped worker no longer counts as able to run its kinds
+    store
+        .enqueue(NewJob::new(&q, "new.kind", json!({})))
+        .await
+        .unwrap();
+    assert_eq!(store.unclaimed(&q).await.unwrap(), 1);
 }
 
 #[tokio::test]

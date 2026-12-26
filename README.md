@@ -39,7 +39,7 @@ them.
 | Retries don't stampede a recovering service | Exponential backoff with jitter, capped |
 | Enqueue is safe to retry | `Idempotency-Key` → partial unique index; a retry returns the original job |
 | Each cron tick runs once, even with N schedulers | Row lock on the schedule + idempotency key derived from the tick |
-| Rolling deploys don't drop work | SIGTERM → stop claiming → drain in-flight jobs → exit; a job whose kind an old worker does not know is retried, not buried |
+| Rolling deploys don't drop work | SIGTERM → stop claiming → drain in-flight jobs → exit; workers claim only kinds they have a handler for, so a new kind waits for a new worker |
 | Dead jobs are kept | Succeeded and cancelled jobs are purged after retention; dead jobs only if a separate dead retention is set |
 | Workers in any language get the same fencing | WebSocket workers never see a lease token; the server writes through it, so a stale ack is rejected |
 

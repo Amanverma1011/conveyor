@@ -82,9 +82,9 @@ Rules for handlers:
 - **Stay within `timeout_secs`.** The handler is aborted at the timeout and the
   attempt counts as a retryable failure.
 - `ctx.job.attempt` tells you which attempt this is (1-based).
-- A job whose `kind` has no handler on the worker that claimed it fails as
-  retryable, so during a rolling deploy an old worker cannot bury a kind that only
-  the new release knows. It still uses up an attempt each time.
+- A worker claims only the kinds it has a handler for. During a rolling deploy a
+  job of a new kind waits, with its attempts intact, until a new worker takes it. If
+  no worker ever does, `conveyor_queue_unclaimed` stays above zero.
 
 ## Workers in other languages (WebSocket)
 

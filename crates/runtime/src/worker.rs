@@ -1,13 +1,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use conveyor_core::{CoreError, JobStore, RetryPolicy};
+use conveyor_core::{CoreError, JobStore, RetryPolicy, Transport, WorkerSession};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::attempt::execute;
 use crate::handler::Handlers;
+use crate::presence::Presence;
 
 /// Shortest lease accepted. Heartbeats go out every third of the lease, so shorter
 /// leases mostly measure network jitter.
@@ -77,6 +79,8 @@ impl WorkerConfig {
 pub struct Worker<S> {
     store: Arc<S>,
     handlers: Arc<Handlers>,
+    /// The kinds that have a handler: the only jobs this worker claims.
+    kinds: Vec<String>,
     config: WorkerConfig,
     wake: Arc<Notify>,
 }
@@ -97,11 +101,19 @@ enum Next {
 }
 
 impl<S: JobStore> Worker<S> {
-    /// Fails if `config` is invalid (see [`WorkerConfig::validate`]).
+    /// Fails if `config` is invalid (see [`WorkerConfig::validate`]) or `handlers` is
+    /// empty: such a worker would never claim a job.
     pub fn new(store: Arc<S>, handlers: Handlers, config: WorkerConfig) -> Result<Self, CoreError> {
         config.validate()?;
+        let kinds: Vec<String> = handlers.kinds().map(str::to_owned).collect();
+        if kinds.is_empty() {
+            return Err(CoreError::validation(
+                "a worker needs at least one registered handler",
+            ));
+        }
         Ok(Self {
             store,
+            kinds,
             handlers: Arc::new(handlers),
             config,
             wake: Arc::new(Notify::new()),
@@ -125,6 +137,17 @@ impl<S: JobStore> Worker<S> {
         let mut in_flight: JoinSet<()> = JoinSet::new();
         let mut db_backoff = MIN_DB_BACKOFF;
         tracing::info!(queue = %config.queue, worker = %config.worker_id, concurrency = config.concurrency, "worker started");
+
+        let presence = Presence::start(
+            Arc::clone(&self.store),
+            WorkerSession {
+                session_id: Uuid::now_v7(),
+                worker_id: config.worker_id.clone(),
+                queue: config.queue.clone(),
+                kinds: self.kinds.clone(),
+                transport: Transport::InProcess,
+            },
+        );
 
         while !shutdown.is_cancelled() {
             while in_flight.try_join_next().is_some() {}
@@ -151,6 +174,8 @@ impl<S: JobStore> Worker<S> {
                 break;
             }
         }
+        // no more claims from here on, so its kinds need another worker
+        presence.stop().await;
         self.drain(in_flight).await;
     }
 
@@ -166,7 +191,13 @@ impl<S: JobStore> Worker<S> {
             u32::try_from(free).map_or(config.claim_batch, |free| free.min(config.claim_batch));
         match self
             .store
-            .claim(&config.queue, &config.worker_id, want, config.lease)
+            .claim_kinds(
+                &config.queue,
+                &config.worker_id,
+                want,
+                config.lease,
+                &self.kinds,
+            )
             .await
         {
             Ok(jobs) => {
