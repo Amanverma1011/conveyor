@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use conveyor_core::{
-    CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, Job, JobStore, Lease, ListFilter,
-    NewCronSchedule, NewJob, QueueGauges, QueueStats, Result, RetryPolicy, WorkerSession,
+    CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, Heartbeat, Job, JobStore, Lease,
+    ListFilter, NewCronSchedule, NewJob, QueueGauges, QueueStats, Result, RetryPolicy,
+    WorkerSession,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
@@ -98,8 +99,12 @@ impl JobStore for PgJobStore {
         lease::claim(&self.pool, queue, worker_id, limit, lease_for, Some(kinds)).await
     }
 
-    async fn heartbeat(&self, lease: Lease, lease_for: Duration) -> Result<()> {
+    async fn heartbeat(&self, lease: Lease, lease_for: Duration) -> Result<Heartbeat> {
         lease::heartbeat(&self.pool, lease, lease_for).await
+    }
+
+    async fn finish_cancelled(&self, lease: Lease) -> Result<()> {
+        lease::finish_cancelled(&self.pool, lease).await
     }
 
     async fn complete(&self, lease: Lease) -> Result<()> {

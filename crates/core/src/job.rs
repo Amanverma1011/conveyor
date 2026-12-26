@@ -30,6 +30,7 @@ pub mod limits {
 ///                 ▲   │                 │
 ///                 │   └─cancel─► cancelled
 ///                 │                     │ error / lease expired
+///                 │                     ├─cancel requested─► cancelled
 ///                 └──── retry (backoff) ┤
 ///                                       └─ attempts exhausted / permanent ──► dead
 ///   dead ──requeue──► available
@@ -119,6 +120,9 @@ pub struct Job {
     pub started_at: Option<OffsetDateTime>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub finished_at: Option<OffsetDateTime>,
+    /// Set when an operator cancelled the job while it was running.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub cancel_requested_at: Option<OffsetDateTime>,
 }
 
 impl Job {
@@ -147,6 +151,16 @@ impl Job {
 pub struct Lease {
     pub job_id: Uuid,
     pub token: Uuid,
+}
+
+/// What a successful heartbeat tells the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heartbeat {
+    /// The lease was renewed; keep going.
+    Renewed,
+    /// The lease was renewed, but an operator wants the job cancelled: stop the
+    /// handler and call [`crate::JobStore::finish_cancelled`].
+    CancelRequested,
 }
 
 /// Result of an enqueue. A repeated idempotency key returns the original job

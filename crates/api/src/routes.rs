@@ -3,7 +3,7 @@ use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use conveyor_core::{CronSchedule, Cursor, JobStore, ListFilter, QueueStats};
+use conveyor_core::{CronSchedule, Cursor, JobState, JobStore, ListFilter, QueueStats};
 use garde::Validate;
 use uuid::Uuid;
 
@@ -106,12 +106,20 @@ pub async fn list_jobs<S: JobStore>(
     Ok(Json(JobPage { jobs, next_before }))
 }
 
+/// 200 with the cancelled job, or 202 if it is running: its worker stops it at the
+/// next heartbeat.
 pub async fn cancel_job<S: JobStore>(
     State(state): State<AppState<S>>,
     id: Result<Path<Uuid>, PathRejection>,
-) -> ApiResult<Json<JobView>> {
+) -> ApiResult<(StatusCode, Json<JobView>)> {
     let Path(id) = id?;
-    Ok(Json(state.store.cancel(id).await?.into()))
+    let job = state.store.cancel(id).await?;
+    let status = if job.state == JobState::Running {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(job.into())))
 }
 
 pub async fn retry_job<S: JobStore>(
@@ -171,15 +179,4 @@ pub async fn healthz() -> &'static str {
 pub async fn readyz<S: JobStore>(State(state): State<AppState<S>>) -> ApiResult<&'static str> {
     state.store.ping().await?;
     Ok("ready")
-}
-
-pub async fn metrics<S: JobStore>(State(state): State<AppState<S>>) -> Response {
-    match &state.render_metrics {
-        Some(render) => (
-            [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
-            render(),
-        )
-            .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
 }

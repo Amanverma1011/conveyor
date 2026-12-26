@@ -146,7 +146,7 @@ async fn a_failure_message_with_nul_characters_is_still_recorded() {
 }
 
 #[tokio::test]
-async fn cancel_only_applies_to_waiting_jobs() {
+async fn a_finished_job_cannot_be_cancelled() {
     let store = store().await;
     let q = queue();
     let waiting = store
@@ -164,7 +164,8 @@ async fn cancel_only_applies_to_waiting_jobs() {
         .await
         .unwrap()
         .into_job();
-    store.claim(&q, "w", 1, LEASE).await.unwrap();
+    let job = store.claim(&q, "w", 1, LEASE).await.unwrap().remove(0);
+    store.complete(job.lease().unwrap()).await.unwrap();
     assert!(matches!(
         store.cancel(running.id).await,
         Err(CoreError::Conflict(_))

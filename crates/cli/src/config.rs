@@ -126,10 +126,15 @@ pub struct ServeArgs {
     #[arg(long, env = "CONVEYOR_RETENTION_HOURS", default_value_t = 168)]
     pub retention_hours: u64,
 
-    /// Dead jobs older than this are deleted. Unset keeps them until an operator
-    /// requeues them.
-    #[arg(long, env = "CONVEYOR_DEAD_RETENTION_HOURS")]
-    pub dead_retention_hours: Option<u64>,
+    /// Dead jobs older than this are deleted (default 30 days). 0 keeps them until an
+    /// operator requeues them.
+    #[arg(long, env = "CONVEYOR_DEAD_RETENTION_HOURS", default_value_t = 720)]
+    pub dead_retention_hours: u64,
+
+    /// Serves /metrics and /healthz on a port of its own, so the public ingress
+    /// never reaches the metrics.
+    #[arg(long, env = "CONVEYOR_METRICS_BIND", default_value = "0.0.0.0:9090")]
+    pub metrics_bind: String,
 
     /// Apply migrations on startup (handy locally; in Kubernetes the API pod's
     /// init container runs `migrate`).
@@ -150,9 +155,10 @@ impl ServeArgs {
             validate_queue_name(queue).map_err(|e| invalid("observe-queues", e))?;
         }
         check_hours("retention-hours", self.retention_hours)?;
-        if let Some(hours) = self.dead_retention_hours {
-            check_hours("dead-retention-hours", hours)?;
+        if self.dead_retention_hours > 0 {
+            check_hours("dead-retention-hours", self.dead_retention_hours)?;
         }
+        check_bind("metrics-bind", &self.metrics_bind)?;
         Ok(())
     }
 }

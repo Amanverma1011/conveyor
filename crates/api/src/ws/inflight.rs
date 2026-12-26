@@ -7,11 +7,13 @@ use std::collections::hash_map::Entry as Slot;
 use std::time::{Duration, Instant};
 
 use conveyor_core::{
-    CoreError, FailureKind, FailureOutcome, Job, JobStore, Lease, RetryPolicy, decide_failure,
+    CoreError, FailureKind, FailureOutcome, Heartbeat, Job, JobStore, Lease, RetryPolicy,
+    decide_failure,
 };
 use futures_util::future::join_all;
 use uuid::Uuid;
 
+use super::labels;
 use super::protocol::AckOutcome;
 
 struct Held {
@@ -20,8 +22,28 @@ struct Held {
     renewed: Instant,
     attempt: i32,
     max_attempts: i32,
+    started: Instant,
     deadline: Instant,
     timeout_secs: i32,
+    queue: String,
+    kind_label: String,
+}
+
+impl Held {
+    fn dropped(&self, job_id: Uuid) -> Dropped {
+        Dropped {
+            job_id,
+            attempt: self.attempt,
+        }
+    }
+
+    /// Counts the end of the attempt under the same names as in-process workers.
+    fn count(&self, outcome: &'static str) {
+        metrics::histogram!("conveyor_job_duration_seconds", "queue" => self.queue.clone(), "kind" => self.kind_label.clone())
+            .record(self.started.elapsed().as_secs_f64());
+        metrics::counter!("conveyor_jobs_total", "queue" => self.queue.clone(), "kind" => self.kind_label.clone(), "outcome" => outcome)
+            .increment(1);
+    }
 }
 
 /// An attempt the session gave up, to be cancelled on the worker.
@@ -65,8 +87,11 @@ impl InFlight {
             renewed: claimed,
             attempt: job.attempt,
             max_attempts: job.max_attempts,
+            started: Instant::now(),
             deadline: Instant::now() + job.timeout(),
             timeout_secs: job.timeout_secs,
+            queue: job.queue.clone(),
+            kind_label: labels::kind(&job.kind),
         };
         self.jobs.insert(job.id, entry);
         true
@@ -87,7 +112,15 @@ impl InFlight {
             _ => return Ok(AckResult::Stale),
         };
         let written = match outcome {
-            AckOutcome::Ok => store.complete(entry.lease).await,
+            AckOutcome::Ok => {
+                let written = store.complete(entry.lease).await;
+                entry.count(match &written {
+                    Ok(()) => "succeeded",
+                    Err(CoreError::LeaseLost) => "lease_lost",
+                    Err(_) => "record_failed",
+                });
+                written
+            }
             AckOutcome::Retryable | AckOutcome::Permanent => {
                 let kind = if outcome == AckOutcome::Permanent {
                     FailureKind::Permanent
@@ -109,7 +142,8 @@ impl InFlight {
     }
 
     /// Renews every lease, concurrently, each call bounded by `budget` so a slow
-    /// database cannot stall the session. Returns the jobs whose lease was lost.
+    /// database cannot stall the session. Returns the jobs the
+    /// session no longer holds: their lease was lost or an operator cancelled them.
     pub(crate) async fn renew<S: JobStore>(
         &mut self,
         store: &S,
@@ -117,7 +151,7 @@ impl InFlight {
         budget: Duration,
     ) -> Vec<Dropped> {
         let sent = Instant::now();
-        let mut lost = Vec::new();
+        let mut gone = Vec::new();
         let renewals = self.jobs.iter().map(|(&id, entry)| async move {
             let result =
                 tokio::time::timeout(budget, store.heartbeat(entry.lease, lease_for)).await;
@@ -125,21 +159,34 @@ impl InFlight {
         });
         for (id, result) in join_all(renewals).await {
             match result {
-                Ok(Ok(())) => {
+                Ok(Ok(Heartbeat::CancelRequested)) => {
+                    tracing::info!(job_id = %id, "job cancelled while a socket worker held it");
+                    if let Some(entry) = self.jobs.remove(&id) {
+                        let written = store.finish_cancelled(entry.lease).await;
+                        entry.count(if written.is_ok() {
+                            "cancelled"
+                        } else {
+                            "record_failed"
+                        });
+                        record(written, id);
+                        gone.push(entry.dropped(id));
+                    }
+                }
+                Ok(Ok(Heartbeat::Renewed)) => {
                     if let Some(entry) = self.jobs.get_mut(&id) {
                         entry.renewed = sent;
                     }
                 }
                 Ok(Err(CoreError::LeaseLost)) => {
                     tracing::warn!(job_id = %id, "lease lost while a socket worker held the job");
-                    lost.extend(self.take(id));
+                    gone.extend(self.take(id));
                 }
                 // recovery is the next renewal or, failing that, `drop_unrenewed`
                 Ok(Err(error)) => tracing::warn!(job_id = %id, %error, "lease renewal failed"),
                 Err(_) => tracing::warn!(job_id = %id, "lease renewal timed out"),
             }
         }
-        lost
+        gone
     }
 
     /// Gives up every job whose lease has run out without a renewal: the reaper may
@@ -159,9 +206,9 @@ impl InFlight {
     }
 
     fn take(&mut self, job_id: Uuid) -> Option<Dropped> {
-        self.jobs.remove(&job_id).map(|entry| Dropped {
-            job_id,
-            attempt: entry.attempt,
+        self.jobs.remove(&job_id).map(|entry| {
+            entry.count("lease_lost");
+            entry.dropped(job_id)
         })
     }
 
@@ -186,10 +233,7 @@ impl InFlight {
                     fail(store, retry, &entry, FailureKind::Retryable, &message).await,
                     id,
                 );
-                dropped.push(Dropped {
-                    job_id: id,
-                    attempt: entry.attempt,
-                });
+                dropped.push(entry.dropped(id));
             }
         }
         dropped
@@ -225,7 +269,14 @@ async fn fail<S: JobStore>(
         retry,
         rand::random(),
     );
-    store.fail(entry.lease, message, decision).await
+    let written = store.fail(entry.lease, message, decision).await;
+    entry.count(match (&written, decision) {
+        (Ok(()), FailureOutcome::RetryAfter(_)) => "retried",
+        (Ok(()), FailureOutcome::Dead) => "dead",
+        (Err(CoreError::LeaseLost), _) => "lease_lost",
+        (Err(_), _) => "record_failed",
+    });
+    written
 }
 
 /// Logs a failure write that did not go through. Nothing else can be done here:

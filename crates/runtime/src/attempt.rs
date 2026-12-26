@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use conveyor_core::{CoreError, FailureOutcome, Job, JobStore, Lease, RetryPolicy, decide_failure};
+use conveyor_core::{
+    CoreError, FailureOutcome, Heartbeat, Job, JobStore, Lease, RetryPolicy, decide_failure,
+};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::handler::{HandlerFn, HandlerResult, Handlers, JobContext, JobError};
@@ -16,6 +18,7 @@ use crate::handler::{HandlerFn, HandlerResult, Handlers, JobContext, JobError};
 enum Attempt {
     Finished(HandlerResult),
     LeaseLost,
+    Cancelled,
 }
 
 /// Runs one claimed job to a recorded outcome.
@@ -80,6 +83,10 @@ async fn record_outcome<S: JobStore>(
 ) -> &'static str {
     let (outcome, recorded) = match attempt {
         Attempt::LeaseLost => ("lease_lost", Ok(())),
+        Attempt::Cancelled => {
+            tracing::info!(job_id = %job.id, "job cancelled while running");
+            ("cancelled", store.finish_cancelled(lease).await)
+        }
         Attempt::Finished(Ok(())) => ("succeeded", store.complete(lease).await),
         Attempt::Finished(Err(error)) => {
             let decision = decide_failure(
@@ -141,10 +148,16 @@ async fn run_with_lease<S: JobStore>(
         end = keep_lease(store, lease, lease_for) => {
             task.abort();
             match end {
-                LeaseEnd::Lost => tracing::warn!(job_id = %job.id, "lease lost while running; abandoning this attempt"),
-                LeaseEnd::Expired => tracing::warn!(job_id = %job.id, "could not renew the lease before it expired; abandoning this attempt"),
+                LeaseEnd::Lost => {
+                    tracing::warn!(job_id = %job.id, "lease lost while running; abandoning this attempt");
+                    Attempt::LeaseLost
+                }
+                LeaseEnd::Expired => {
+                    tracing::warn!(job_id = %job.id, "could not renew the lease before it expired; abandoning this attempt");
+                    Attempt::LeaseLost
+                }
+                LeaseEnd::CancelRequested => Attempt::Cancelled,
             }
-            Attempt::LeaseLost
         }
     }
 }
@@ -156,6 +169,8 @@ enum LeaseEnd {
     /// Heartbeats kept failing until the lease ran out. The reaper may hand the job
     /// to another worker at any moment, so this attempt must stop.
     Expired,
+    /// An operator cancelled the job. The lease is still held.
+    CancelRequested,
 }
 
 /// Renews the lease every third of its length until it is lost or cannot be
@@ -169,7 +184,8 @@ async fn keep_lease<S: JobStore>(store: &S, lease: Lease, lease_for: Duration) -
         let left = lease_for.saturating_sub(renewed.elapsed());
         let sent = Instant::now();
         match tokio::time::timeout(left, store.heartbeat(lease, lease_for)).await {
-            Ok(Ok(())) => renewed = sent,
+            Ok(Ok(Heartbeat::Renewed)) => renewed = sent,
+            Ok(Ok(Heartbeat::CancelRequested)) => return LeaseEnd::CancelRequested,
             Ok(Err(CoreError::LeaseLost)) => return LeaseEnd::Lost,
             Ok(Err(error)) => {
                 tracing::warn!(job_id = %lease.job_id, %error, "heartbeat failed; will retry");

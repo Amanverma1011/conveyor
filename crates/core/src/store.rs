@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::cron_schedule::{CronSchedule, NewCronSchedule};
 use crate::error::Result;
-use crate::job::{EnqueueOutcome, Job, Lease, ListFilter};
+use crate::job::{EnqueueOutcome, Heartbeat, Job, Lease, ListFilter};
 use crate::new_job::NewJob;
 use crate::presence::WorkerSession;
 use crate::retry::{FailureOutcome, RetryPolicy};
@@ -17,7 +17,7 @@ use crate::stats::{QueueGauges, QueueStats};
 ///
 /// Contract every implementation must keep:
 /// * `claim` never hands the same attempt to two workers.
-/// * `heartbeat`, `complete` and `fail` succeed only for the current lease token and
+/// * `heartbeat`, `complete`, `fail` and `finish_cancelled` succeed only for the current lease token and
 ///   return [`crate::CoreError::LeaseLost`] otherwise.
 /// * `enqueue` with an idempotency key already used in that queue returns the
 ///   existing job as [`EnqueueOutcome::Duplicate`] if the request is the same, and
@@ -71,7 +71,10 @@ pub trait JobStore: Send + Sync + 'static {
         &self,
         lease: Lease,
         lease_for: Duration,
-    ) -> impl Future<Output = Result<()>> + Send;
+    ) -> impl Future<Output = Result<Heartbeat>> + Send;
+
+    /// Records that the worker stopped the attempt because of a cancel request.
+    fn finish_cancelled(&self, lease: Lease) -> impl Future<Output = Result<()>> + Send;
 
     fn complete(&self, lease: Lease) -> impl Future<Output = Result<()>> + Send;
 

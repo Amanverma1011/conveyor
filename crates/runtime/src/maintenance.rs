@@ -17,8 +17,8 @@ pub struct MaintenanceConfig {
     pub cron_batch: u32,
     /// Succeeded and cancelled jobs older than this are deleted.
     pub retention: Duration,
-    /// Dead jobs older than this are deleted. `None` keeps them until an operator
-    /// requeues or deletes them: nothing is lost silently.
+    /// Dead jobs older than this are deleted, and counted in `conveyor_purged_total`.
+    /// `None` keeps them until an operator requeues them.
     pub dead_retention: Option<Duration>,
     pub purge_batch: u32,
     /// Purge runs once every this many ticks; it is the least urgent step.
@@ -38,7 +38,7 @@ impl Default for MaintenanceConfig {
             reap_batch: 500,
             cron_batch: 100,
             retention: Duration::from_hours(7 * 24),
-            dead_retention: None,
+            dead_retention: Some(Duration::from_hours(30 * 24)),
             purge_batch: 5_000,
             purge_every: 60,
             unclaimed_every: 15,

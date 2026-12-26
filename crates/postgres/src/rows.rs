@@ -51,7 +51,9 @@ macro_rules! job_columns {
             $t,
             "finished_at, ",
             $t,
-            "request_fingerprint",
+            "request_fingerprint, ",
+            $t,
+            "cancel_requested_at",
         )
     };
 }
@@ -78,6 +80,7 @@ pub(crate) struct JobRow {
     started_at: Option<OffsetDateTime>,
     finished_at: Option<OffsetDateTime>,
     pub(crate) request_fingerprint: Option<String>,
+    cancel_requested_at: Option<OffsetDateTime>,
 }
 
 impl JobRow {
@@ -111,6 +114,7 @@ impl TryFrom<JobRow> for Job {
             created_at: row.created_at,
             started_at: row.started_at,
             finished_at: row.finished_at,
+            cancel_requested_at: row.cancel_requested_at,
         })
     }
 }

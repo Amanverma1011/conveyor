@@ -23,7 +23,7 @@ pub use cron_schedule::{
 };
 pub use cursor::Cursor;
 pub use error::{CoreError, Result};
-pub use job::{EnqueueOutcome, Job, JobState, Lease, ListFilter, limits};
+pub use job::{EnqueueOutcome, Heartbeat, Job, JobState, Lease, ListFilter, limits};
 pub use new_job::{NewJob, validate_queue_name};
 pub use presence::{Transport, WorkerSession};
 pub use retry::{FailureKind, FailureOutcome, RetryPolicy, decide_failure};

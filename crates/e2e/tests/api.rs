@@ -113,7 +113,8 @@ async fn the_lease_token_is_never_exposed() {
     assert!(reply.body.get("lease_token").is_none());
 
     let cancel = call(&app, "POST", &format!("/v1/jobs/{id}/cancel"), None, &[]).await;
-    assert_eq!(cancel.status, StatusCode::CONFLICT);
+    assert_eq!(cancel.status, StatusCode::ACCEPTED);
+    assert!(cancel.body.get("lease_token").is_none());
 }
 
 #[tokio::test]

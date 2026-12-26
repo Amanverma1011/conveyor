@@ -18,7 +18,7 @@ spec:
       labels: { app.kubernetes.io/name: conveyor-api }
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8080"
+        prometheus.io/port: "9090"
         prometheus.io/path: /metrics
     spec:
       automountServiceAccountToken: false
@@ -51,6 +51,8 @@ spec:
           args: ["serve"]
           ports:
             - { name: http, containerPort: 8080 }
+            # not in the Service, so no ingress can reach it
+            - { name: metrics, containerPort: 9090 }
           envFrom:
             - configMapRef: { name: conveyor-config }
             - secretRef: { name: conveyor-secrets }

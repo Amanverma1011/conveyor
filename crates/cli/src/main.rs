@@ -66,11 +66,17 @@ async fn serve(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
     let store = Arc::new(PgJobStore::new(pool));
     let shutdown = shutdown::token().context("installing signal handlers")?;
 
+    let ops = tokio::spawn(telemetry::serve_ops(
+        args.metrics_bind.clone(),
+        metrics,
+        shutdown.clone(),
+    ));
+
     let maintenance = MaintenanceConfig {
         retention: Duration::from_secs(args.retention_hours * 3600),
-        dead_retention: args
-            .dead_retention_hours
-            .map(|hours| Duration::from_secs(hours * 3600)),
+        // zero is the explicit "never"
+        dead_retention: (args.dead_retention_hours > 0)
+            .then(|| Duration::from_secs(args.dead_retention_hours * 3600)),
         observe_queues: args.observe_queues.clone(),
         ..MaintenanceConfig::default()
     };
@@ -89,7 +95,6 @@ async fn serve(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
     let state = AppState {
         store,
         api_token: args.api_token.map(Into::into),
-        render_metrics: Some(Arc::new(move || metrics.render())),
         sockets: sockets.clone(),
     };
     let listener = tokio::net::TcpListener::bind(&args.bind)
@@ -104,6 +109,7 @@ async fn serve(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
         tracing::warn!("worker sockets still open after the drain grace; their leases will expire");
     }
     maintenance_task.await?;
+    ops.await??;
     Ok(())
 }
 

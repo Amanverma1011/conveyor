@@ -90,8 +90,13 @@ pub(crate) async fn cancel(pool: &PgPool, id: Uuid) -> Result<Job> {
     let row: Option<JobRow> = sqlx::query_as(concat!(
         r"
         --sql cancel
-        update jobs set state = 'cancelled', finished_at = now()
-        where id = $1 and state = 'available'
+        update jobs
+           set state = case when state = 'available' then 'cancelled' else state end,
+               finished_at = case when state = 'available' then now() end,
+               cancel_requested_at = case
+                   when state = 'running' then coalesce(cancel_requested_at, now())
+               end
+         where id = $1 and state in ('available', 'running')
         returning ",
         job_columns!(),
         r"
@@ -116,7 +121,8 @@ pub(crate) async fn requeue_dead(pool: &PgPool, id: Uuid) -> Result<Job> {
     let row: Option<JobRow> = sqlx::query_as(concat!(
         r"
         --sql requeue dead
-        update jobs set state = 'available', attempt = 0, run_at = now(), finished_at = null
+        update jobs set state = 'available', attempt = 0, run_at = now(), finished_at = null,
+               cancel_requested_at = null
         where id = $1 and state = 'dead'
         returning ",
         job_columns!(),

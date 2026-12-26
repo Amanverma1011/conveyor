@@ -119,6 +119,9 @@ pub struct JobView {
     pub started_at: Option<OffsetDateTime>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub finished_at: Option<OffsetDateTime>,
+    /// Set while a running job is being cancelled, and kept once it is.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub cancel_requested_at: Option<OffsetDateTime>,
 }
 
 impl From<Job> for JobView {
@@ -141,6 +144,7 @@ impl From<Job> for JobView {
             created_at: job.created_at,
             started_at: job.started_at,
             finished_at: job.finished_at,
+            cancel_requested_at: job.cancel_requested_at,
         }
     }
 }

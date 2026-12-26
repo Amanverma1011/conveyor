@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use conveyor_core::{
-    CoreError, FailureKind, FailureOutcome, Job, JobState, Lease, Result, RetryPolicy,
+    CoreError, FailureKind, FailureOutcome, Heartbeat, Job, JobState, Lease, Result, RetryPolicy,
     decide_failure,
 };
 use sqlx::PgPool;
@@ -65,7 +65,8 @@ pub(crate) async fn claim(
                lease_token = gen_random_uuid(),
                lease_expires_at = now() + make_interval(secs => $4),
                locked_by = $3,
-               started_at = now()
+               started_at = now(),
+               cancel_requested_at = null
           from next
          where j.id = next.id
         returning ",
@@ -87,17 +88,44 @@ pub(crate) async fn claim(
     Ok(jobs)
 }
 
-pub(crate) async fn heartbeat(pool: &PgPool, lease: Lease, lease_for: Duration) -> Result<()> {
-    let updated = sqlx::query(
+pub(crate) async fn heartbeat(
+    pool: &PgPool,
+    lease: Lease,
+    lease_for: Duration,
+) -> Result<Heartbeat> {
+    let cancel_requested: Option<bool> = sqlx::query_scalar(
         r"
         --sql heartbeat
         update jobs set lease_expires_at = now() + make_interval(secs => $3)
         where id = $1 and lease_token = $2 and state = 'running'
+        returning cancel_requested_at is not null
         ",
     )
     .bind(lease.job_id)
     .bind(lease.token)
     .bind(secs(lease_for))
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    match cancel_requested {
+        Some(true) => Ok(Heartbeat::CancelRequested),
+        Some(false) => Ok(Heartbeat::Renewed),
+        None => Err(CoreError::LeaseLost),
+    }
+}
+
+pub(crate) async fn finish_cancelled(pool: &PgPool, lease: Lease) -> Result<()> {
+    let updated = sqlx::query(
+        r"
+        --sql finish cancelled
+        update jobs
+           set state = 'cancelled', finished_at = now(),
+               lease_token = null, lease_expires_at = null, locked_by = null
+         where id = $1 and lease_token = $2 and state = 'running'
+        ",
+    )
+    .bind(lease.job_id)
+    .bind(lease.token)
     .execute(pool)
     .await
     .map_err(db)?
@@ -146,9 +174,10 @@ pub(crate) async fn fail(
         r"
         --sql fail
         update jobs
-           set state = $3,
+           -- a job someone asked to cancel is not retried
+           set state = case when cancel_requested_at is null then $3 else 'cancelled' end,
                run_at = case when $4::float8 is null then run_at else now() + make_interval(secs => $4) end,
-               finished_at = case when $3 = 'dead' then now() end,
+               finished_at = case when $3 = 'dead' or cancel_requested_at is not null then now() end,
                last_error = $5,
                lease_token = null, lease_expires_at = null, locked_by = null
          where id = $1 and lease_token = $2 and state = 'running'
@@ -223,9 +252,9 @@ pub(crate) async fn reap_expired(pool: &PgPool, policy: &RetryPolicy, limit: u32
         r"
         --sql reap expired update
         update jobs j
-           set state = u.state,
+           set state = case when j.cancel_requested_at is null then u.state else 'cancelled' end,
                run_at = case when u.delay is null then j.run_at else now() + make_interval(secs => u.delay) end,
-               finished_at = case when u.state = 'dead' then now() end,
+               finished_at = case when u.state = 'dead' or j.cancel_requested_at is not null then now() end,
                last_error = 'lease expired: the worker crashed, was killed or stopped heartbeating',
                lease_token = null, lease_expires_at = null, locked_by = null
           from unnest($1::uuid[], $2::text[], $3::float8[]) as u(id, state, delay)

@@ -47,7 +47,6 @@ pub async fn server() -> Server {
     let state = AppState {
         store: Arc::clone(&store),
         api_token: Some(TOKEN.into()),
-        render_metrics: None,
         sockets: WorkerSockets::new(config, shutdown.clone()),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

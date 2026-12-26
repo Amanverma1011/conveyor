@@ -33,13 +33,10 @@ const MAX_BODY_BYTES: usize = 512 * 1024;
 const MAX_BATCH_BODY_BYTES: usize = 8 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub type RenderMetrics = Arc<dyn Fn() -> String + Send + Sync>;
-
 pub struct AppState<S> {
     pub store: Arc<S>,
     /// Required bearer token for `/v1/*`. `None` disables auth (local dev only).
     pub api_token: Option<Arc<str>>,
-    pub render_metrics: Option<RenderMetrics>,
     /// WebSocket worker sessions on this replica.
     pub sockets: ws::WorkerSockets,
 }
@@ -50,7 +47,6 @@ impl<S> Clone for AppState<S> {
         Self {
             store: Arc::clone(&self.store),
             api_token: self.api_token.clone(),
-            render_metrics: self.render_metrics.clone(),
             sockets: self.sockets.clone(),
         }
     }
@@ -87,7 +83,6 @@ pub fn router<S: JobStore>(state: AppState<S>) -> Router {
         .nest("/v1", v1)
         .route("/healthz", get(routes::healthz))
         .route("/readyz", get(routes::readyz::<S>))
-        .route("/metrics", get(routes::metrics::<S>))
         .with_state(state)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(

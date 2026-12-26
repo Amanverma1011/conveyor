@@ -7,6 +7,7 @@
 mod frames;
 mod handshake;
 mod inflight;
+mod labels;
 mod presence;
 pub mod protocol;
 mod registry;

@@ -44,7 +44,7 @@ pub fn install_metrics() -> anyhow::Result<PrometheusHandle> {
         .context("installing Prometheus recorder")
 }
 
-/// Health and metrics endpoints for worker pods, which have no API.
+/// Health and metrics on a port of their own, for API and worker pods.
 pub async fn serve_ops(
     bind: String,
     metrics: PrometheusHandle,

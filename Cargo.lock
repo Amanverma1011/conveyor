@@ -341,6 +341,7 @@ dependencies = [
  "conveyor-core",
  "futures-util",
  "garde",
+ "metrics",
  "rand 0.9.5",
  "serde",
  "serde_json",
