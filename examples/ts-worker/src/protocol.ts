@@ -46,7 +46,14 @@ export interface DrainFrame {
     type: 'drain'
 }
 
-export type ServerFrame = ServerHello | JobFrame | PingFrame | DrainFrame
+// the server gave this attempt up: stop working on it, an ack would be ignored
+export interface CancelFrame {
+    type: 'cancel'
+    job_id: string
+    attempt: number
+}
+
+export type ServerFrame = ServerHello | JobFrame | CancelFrame | PingFrame | DrainFrame
 
 export function parseServerFrame(text: string): ServerFrame {
     const value: unknown = JSON.parse(text)
@@ -54,7 +61,7 @@ export function parseServerFrame(text: string): ServerFrame {
         throw new Error(`frame without a type: ${text}`)
     }
     const type = value.type
-    if (type == 'hello' || type == 'job' || type == 'ping' || type == 'drain') {
+    if (type == 'hello' || type == 'job' || type == 'cancel' || type == 'ping' || type == 'drain') {
         return value as ServerFrame
     }
     throw new Error(`unknown frame type: ${String(type)}`)

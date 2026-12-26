@@ -10,6 +10,7 @@
 //!                                     ◄─ hello {protocol, session_id, ...}
 //!                                     ◄─ job {job_id, attempt, kind, payload, ...}
 //!   ack {job_id, attempt, outcome, message?}         ─►
+//!                                     ◄─ cancel {job_id, attempt}
 //!                                     ◄─ ping {t}
 //!   pong {t}                                         ─►
 //!                                     ◄─ drain {}   (server shutting down)
@@ -94,6 +95,9 @@ pub enum ServerMessage {
         /// The server fails the attempt as timed out if no `ack` arrives in time.
         timeout_secs: i32,
     },
+    /// The server no longer holds this attempt (lease lost or not renewed in time, or
+    /// the job timed out). Stop the work; an `ack` for it is ignored.
+    Cancel { job_id: Uuid, attempt: i32 },
     /// `t` is milliseconds since the session started; echo it in `pong`.
     Ping { t: u64 },
     /// Stop expecting new jobs; finish and acknowledge the ones in hand.

@@ -3,6 +3,8 @@
  *  Created On 25 December 2026
  */
 
+import { setTimeout } from 'node:timers/promises'
+
 // a handler throws a permanent error when a retry cannot help; any other error
 // counts as retryable
 export interface PermanentError extends Error {
@@ -17,7 +19,8 @@ export function isPermanent(error: unknown): error is PermanentError {
     return error instanceof Error && 'permanent' in error && error.permanent == true
 }
 
-export type Handler = (payload: unknown) => Promise<void>
+// the signal aborts when the job times out or the server cancels it
+export type Handler = (payload: unknown, signal: AbortSignal) => Promise<void>
 
 function readNumber(payload: unknown, field: string): number {
     if (typeof payload != 'object' || payload == null || !(field in payload)) {
@@ -30,14 +33,10 @@ function readNumber(payload: unknown, field: string): number {
     return value
 }
 
-async function sleep(ms: number): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 export const handlers: Record<string, Handler> = {
     'demo.noop': async function noop() {},
-    'demo.sleep': async function sleepFor(payload) {
-        await sleep(readNumber(payload, 'ms'))
+    'demo.sleep': async function sleepFor(payload, signal) {
+        await setTimeout(readNumber(payload, 'ms'), undefined, { signal })
     },
     'demo.fail': async function fail() {
         throw permanentError('demo.fail always fails')

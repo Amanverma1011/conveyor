@@ -22,18 +22,20 @@ function requireEnv(name: string): string {
 const token = requireEnv('CONVEYOR_API_TOKEN')
 const workerId = requireEnv('CONVEYOR_WORKER_ID')
 
-// runs the handler under the job's timeout and returns the ack to send
-async function runJob(job: JobFrame): Promise<{ outcome: AckOutcome, message?: string }> {
+// runs the handler under the job's timeout and returns the ack to send. `cancelled`
+// aborts when the server gives the attempt up
+async function runJob(job: JobFrame, cancelled: AbortSignal): Promise<{ outcome: AckOutcome, message?: string }> {
     const handler: Handler | undefined = handlers[job.kind]
     if (handler == undefined) {
         return { outcome: 'retryable', message: `no handler for ${job.kind} in the ts worker` }
     }
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`timed out after ${job.timeout_secs}s`)), job.timeout_secs * 1000)
+    const signal = AbortSignal.any([cancelled, AbortSignal.timeout(job.timeout_secs * 1000)])
+    // a handler that ignores the signal must not hold its slot past the timeout
+    const aborted = new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
     })
     try {
-        await Promise.race([handler(job.payload), timeout])
+        await Promise.race([handler(job.payload, signal), aborted])
         return { outcome: 'ok' }
     } catch (error) {
         // the catch turns a handler error into an ack; it does not swallow it
@@ -42,14 +44,13 @@ async function runJob(job: JobFrame): Promise<{ outcome: AckOutcome, message?: s
             return { outcome: 'permanent', message }
         }
         return { outcome: 'retryable', message }
-    } finally {
-        clearTimeout(timer)
     }
 }
 
 // one connection; resolves with the close code when it ends
 function session(): Promise<number> {
     return new Promise((resolve) => {
+        const running = new Map<string, AbortController>()
         const socket = new WebSocket(conveyorUrl, { headers: { authorization: `Bearer ${token}` } })
         socket.addEventListener('open', () => {
             socket.send(JSON.stringify({ type: 'hello', protocol: protocolVersion, worker_id: workerId, queue, kinds: Object.keys(handlers), credits }))
@@ -59,15 +60,30 @@ function session(): Promise<number> {
             if (frame.type == 'ping') {
                 socket.send(JSON.stringify({ type: 'pong', t: frame.t }))
             } else if (frame.type == 'job') {
-                const ack = await runJob(frame)
+                const key = `${frame.job_id}:${frame.attempt}`
+                const controller = new AbortController()
+                running.set(key, controller)
+                const ack = await runJob(frame, controller.signal)
+                running.delete(key)
+                if (controller.signal.aborted) {
+                    return
+                }
                 socket.send(JSON.stringify({ type: 'ack', job_id: frame.job_id, attempt: frame.attempt, ...ack }))
+            } else if (frame.type == 'cancel') {
+                running.get(`${frame.job_id}:${frame.attempt}`)?.abort()
             } else if (frame.type == 'hello') {
                 console.log(`connected: session ${frame.session_id}, ${frame.credits} credits`)
             } else {
                 console.log('server is draining; finishing jobs in hand')
             }
         })
-        socket.addEventListener('close', (event) => resolve(event.code))
+        socket.addEventListener('close', (event) => {
+            // the server has already failed these jobs; stop the work
+            for (const controller of running.values()) {
+                controller.abort()
+            }
+            resolve(event.code)
+        })
     })
 }
 

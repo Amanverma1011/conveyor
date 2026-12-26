@@ -16,10 +16,19 @@ use super::protocol::AckOutcome;
 
 struct Held {
     lease: Lease,
+    /// When the lease was last known to be good, measured before the call that set it.
+    renewed: Instant,
     attempt: i32,
     max_attempts: i32,
     deadline: Instant,
     timeout_secs: i32,
+}
+
+/// An attempt the session gave up, to be cancelled on the worker.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Dropped {
+    pub job_id: Uuid,
+    pub attempt: i32,
 }
 
 /// What happened to an `ack`.
@@ -45,13 +54,15 @@ impl InFlight {
         self.jobs.is_empty()
     }
 
-    /// Starts tracking a claimed job. Returns `false` if it has no lease.
-    pub(crate) fn insert(&mut self, job: &Job) -> bool {
+    /// Starts tracking a job claimed by a call that began at `claimed`. Returns
+    /// `false` if it has no lease.
+    pub(crate) fn insert(&mut self, job: &Job, claimed: Instant) -> bool {
         let Some(lease) = job.lease() else {
             return false;
         };
         let entry = Held {
             lease,
+            renewed: claimed,
             attempt: job.attempt,
             max_attempts: job.max_attempts,
             deadline: Instant::now() + job.timeout(),
@@ -98,13 +109,15 @@ impl InFlight {
     }
 
     /// Renews every lease, concurrently, each call bounded by `budget` so a slow
-    /// database cannot stall the session. Jobs whose lease was lost are dropped.
+    /// database cannot stall the session. Returns the jobs whose lease was lost.
     pub(crate) async fn renew<S: JobStore>(
         &mut self,
         store: &S,
         lease_for: Duration,
         budget: Duration,
-    ) {
+    ) -> Vec<Dropped> {
+        let sent = Instant::now();
+        let mut lost = Vec::new();
         let renewals = self.jobs.iter().map(|(&id, entry)| async move {
             let result =
                 tokio::time::timeout(budget, store.heartbeat(entry.lease, lease_for)).await;
@@ -112,20 +125,53 @@ impl InFlight {
         });
         for (id, result) in join_all(renewals).await {
             match result {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => {
+                    if let Some(entry) = self.jobs.get_mut(&id) {
+                        entry.renewed = sent;
+                    }
+                }
                 Ok(Err(CoreError::LeaseLost)) => {
                     tracing::warn!(job_id = %id, "lease lost while a socket worker held the job");
-                    self.jobs.remove(&id);
+                    lost.extend(self.take(id));
                 }
-                // recovery is the next renewal or, failing that, lease expiry
+                // recovery is the next renewal or, failing that, `drop_unrenewed`
                 Ok(Err(error)) => tracing::warn!(job_id = %id, %error, "lease renewal failed"),
                 Err(_) => tracing::warn!(job_id = %id, "lease renewal timed out"),
             }
         }
+        lost
     }
 
-    /// Fails as retryable every job held past its `timeout_secs`.
-    pub(crate) async fn expire<S: JobStore>(&mut self, store: &S, retry: &RetryPolicy) {
+    /// Gives up every job whose lease has run out without a renewal: the reaper may
+    /// hand it to another worker at any moment. Nothing is written; the lease has
+    /// already decided.
+    pub(crate) fn drop_unrenewed(&mut self, lease_for: Duration) -> Vec<Dropped> {
+        let expired: Vec<Uuid> = self
+            .jobs
+            .iter()
+            .filter(|(_, e)| e.renewed.elapsed() >= lease_for)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in &expired {
+            tracing::warn!(job_id = %id, "could not renew the lease before it expired; giving the job up");
+        }
+        expired.into_iter().filter_map(|id| self.take(id)).collect()
+    }
+
+    fn take(&mut self, job_id: Uuid) -> Option<Dropped> {
+        self.jobs.remove(&job_id).map(|entry| Dropped {
+            job_id,
+            attempt: entry.attempt,
+        })
+    }
+
+    /// Fails as retryable every job held past its `timeout_secs` and returns them.
+    pub(crate) async fn expire<S: JobStore>(
+        &mut self,
+        store: &S,
+        retry: &RetryPolicy,
+    ) -> Vec<Dropped> {
+        let mut dropped = Vec::new();
         let now = Instant::now();
         let expired: Vec<Uuid> = self
             .jobs
@@ -140,8 +186,13 @@ impl InFlight {
                     fail(store, retry, &entry, FailureKind::Retryable, &message).await,
                     id,
                 );
+                dropped.push(Dropped {
+                    job_id: id,
+                    attempt: entry.attempt,
+                });
             }
         }
+        dropped
     }
 
     /// Fails every held job as retryable: the connection is gone.

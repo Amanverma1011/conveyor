@@ -274,6 +274,7 @@ Postgres stops receiving traffic.
 |---|---|
 | Worker process crashes mid-job | Lease expires within the worker's lease (10 s by default), whatever the job's `timeout_secs`; reaper sets the job back to `available` with backoff; another worker runs it (attempt + 1) |
 | Worker pauses past its lease, then resumes | Its heartbeat/complete returns `LeaseLost`; it drops its result. The new owner's result stands |
+| A WebSocket worker's lease cannot be renewed in time, or is lost | The session drops the job and sends `cancel`; the reaper retries it |
 | Handler panics | Caught as a task `JoinError`; recorded as a retryable failure |
 | Handler hangs | Aborted at `timeout_secs`; retryable failure |
 | Heartbeats keep failing (database slow or unreachable) | The worker abandons the attempt once its lease would have expired, since the reaper may already have handed the job to another worker |

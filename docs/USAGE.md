@@ -98,6 +98,7 @@ a job by `job_id` and `attempt`.
 | ← | `{"type":"hello","protocol":1,"session_id","ping_interval_ms","silence_timeout_ms","credits"}` | Handshake accepted |
 | ← | `{"type":"job","job_id","attempt","max_attempts","kind","payload","timeout_secs"}` | Only kinds you listed |
 | → | `{"type":"ack","job_id","attempt","outcome":"ok"\|"retryable"\|"permanent","message"}` | Frees one credit |
+| ← | `{"type":"cancel","job_id","attempt"}` | The server gave this attempt up (lease lost or not renewed in time, or timed out): stop the work, an ack is ignored |
 | ← | `{"type":"ping","t"}` | Every second |
 | → | `{"type":"pong","t"}` | Echo `t`; silence over 2.5 s closes the socket |
 | ← | `{"type":"drain"}` | Server shutting down: finish and ack what you hold |

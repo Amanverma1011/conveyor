@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::frames::{Close, write_frames};
 use super::handshake::{self, Hello};
-use super::inflight::{AckResult, InFlight};
+use super::inflight::{AckResult, Dropped, InFlight};
 use super::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, close};
 use super::{WorkerSocketConfig, WorkerSockets};
 
@@ -119,8 +119,8 @@ impl<S: JobStore> Session<'_, S> {
                 _ = ping.tick() => self.send(&ServerMessage::Ping { t: millis(self.started.elapsed()) }),
                 _ = sweep.tick() => self.sweep().await,
                 _ = renew.tick() => {
-                    self.held.renew(self.store.as_ref(), self.config.lease, self.config.ping_interval).await;
-                    Ok(())
+                    let lost = self.held.renew(self.store.as_ref(), self.config.lease, self.config.ping_interval).await;
+                    self.cancel(lost)
                 }
                 _ = poll.tick(), if drain_until.is_none() => self.claim().await,
                 () = replaced.cancelled() => Err(Close::new(close::REPLACED, "a newer connection took this worker id")),
@@ -203,9 +203,20 @@ impl<S: JobStore> Session<'_, S> {
                 "no frame within the silence timeout",
             ));
         }
-        self.held
+        let unrenewed = self.held.drop_unrenewed(self.config.lease);
+        self.cancel(unrenewed)?;
+        let timed_out = self
+            .held
             .expire(self.store.as_ref(), &self.config.retry)
             .await;
+        self.cancel(timed_out)
+    }
+
+    /// Tells the worker to stop attempts this session no longer holds.
+    fn cancel(&self, dropped: Vec<Dropped>) -> Result<(), Close> {
+        for Dropped { job_id, attempt } in dropped {
+            self.send(&ServerMessage::Cancel { job_id, attempt })?;
+        }
         Ok(())
     }
 
@@ -216,6 +227,7 @@ impl<S: JobStore> Session<'_, S> {
         if free == 0 {
             return Ok(());
         }
+        let asked = Instant::now();
         let claimed = self
             .store
             .claim_kinds(
@@ -235,7 +247,7 @@ impl<S: JobStore> Session<'_, S> {
             }
         };
         for job in jobs {
-            if !self.held.insert(&job) {
+            if !self.held.insert(&job, asked) {
                 continue;
             }
             self.send(&ServerMessage::Job {
