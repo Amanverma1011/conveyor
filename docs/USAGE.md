@@ -14,7 +14,7 @@ configured. Errors always look like:
 | `invalid_request` | 400 | Validation failed, unknown field, bad JSON |
 | `unauthorized` | 401 | Missing or wrong token |
 | `not_found` | 404 | No such job or schedule |
-| `conflict` | 409 | Transition not allowed (cancel a running job, retry a job that is not dead) |
+| `conflict` | 409 | Idempotency key already used for a different request, or transition not allowed (cancel a finished job, retry a job that is not dead) |
 | `unavailable` | 503 | Database unreachable; retry with backoff |
 
 ### Enqueue: `POST /v1/jobs`
@@ -34,24 +34,34 @@ configured. Errors always look like:
 
 `201 Created` with the job and a `Location` header. If the queue already has a job
 with that idempotency key: `200 OK`, the original job, and
-`Idempotent-Replayed: true`. Unknown fields are rejected.
+`Idempotent-Replayed: true`. If the key was used for a *different* request, `409`:
+that is a bug in the caller, and returning the old job would hide it. Unknown fields
+are rejected.
+
+### Enqueue many: `POST /v1/jobs/batch`
+
+`{"jobs": [ ... ]}` with 1 to 500 jobs in the shape above, each with its own
+`idempotency_key` in the body. All or none are enqueued. The reply lists
+`{"id", "duplicate"}` for each job in the same order; an error names the job, as in
+`jobs[3]: ...`. The request may be up to 8 MiB.
 
 ### Other routes
 
 | Route | Description |
 |---|---|
 | `GET /v1/jobs/{id}` | One job |
-| `GET /v1/jobs?queue=&state=&limit=&before=` | Newest first; pass `next_before` from the response as `before` for the next page |
-| `POST /v1/jobs/{id}/cancel` | Cancel a job that has not started (`409` if running or finished) |
+| `GET /v1/jobs?queue=&state=&limit=&before=` | Newest first; pass `next_before` from the response as `before` for the next page. A cursor stays valid after its job is purged |
+| `POST /v1/jobs/{id}/cancel` | Cancel a job. `200` if it had not started. `202` if it is running: the worker stops the handler at its next heartbeat (within about 3 s) and the job ends `cancelled`, unless it finishes first. `409` if it already ended |
 | `POST /v1/jobs/{id}/retry` | Requeue a dead job with a fresh attempt budget |
 | `GET /v1/queues/{queue}/stats` | `ready`, `scheduled`, `running`, `succeeded`, `dead`, `cancelled`, `oldest_ready_age_secs` |
 | `GET /v1/schedules` | All cron schedules |
-| `PUT /v1/schedules/{name}` | Create or replace: `{"queue","kind","payload","cron","enabled"}`; cron is 5-field (`*/5 * * * *`) or 6-field with a leading seconds field. Times are UTC. Days of the week use standard numbering: 0-6 with Sunday = 0, 7 also Sunday, or names (`mon-fri`). If both day-of-month and day-of-week are restricted, a time must match both |
+| `PUT /v1/schedules/{name}` | Create or replace: `{"queue","kind","payload","cron","enabled","timezone","priority","max_attempts","timeout_secs"}`; `queue`, `kind` and `cron` are required. `cron` is 5-field (`*/5 * * * *`) or 6-field with a leading seconds field. `timezone` is an IANA name (default `UTC`). Around daylight saving changes a time of day still fires once a day, and an every-hour schedule keeps its interval. Days of the week use standard numbering: 0-6 with Sunday = 0, 7 also Sunday, or names (`mon-fri`). If both day-of-month and day-of-week are restricted, a time must match both |
 | `DELETE /v1/schedules/{name}` | Remove a schedule |
 | `GET /v1/workers/connect` | WebSocket for workers in any language (see below) |
 | `GET /healthz` | Liveness, no auth, no database |
 | `GET /readyz` | Readiness, no auth, pings the database |
-| `GET /metrics` | Prometheus text format |
+
+`/metrics` (Prometheus) is served on a separate port, `--metrics-bind`, never on the API port.
 
 ## Writing handlers
 
@@ -98,7 +108,7 @@ a job by `job_id` and `attempt`.
 | ← | `{"type":"hello","protocol":1,"session_id","ping_interval_ms","silence_timeout_ms","credits"}` | Handshake accepted |
 | ← | `{"type":"job","job_id","attempt","max_attempts","kind","payload","timeout_secs"}` | Only kinds you listed |
 | → | `{"type":"ack","job_id","attempt","outcome":"ok"\|"retryable"\|"permanent","message"}` | Frees one credit |
-| ← | `{"type":"cancel","job_id","attempt"}` | The server gave this attempt up (lease lost or not renewed in time, or timed out): stop the work, an ack is ignored |
+| ← | `{"type":"cancel","job_id","attempt"}` | The server gave this attempt up (cancelled by an operator, lease lost or not renewed in time, or timed out): stop the work, an ack is ignored |
 | ← | `{"type":"ping","t"}` | Every second |
 | → | `{"type":"pong","t"}` | Echo `t`; silence over 2.5 s closes the socket |
 | ← | `{"type":"drain"}` | Server shutting down: finish and ack what you hold |
@@ -111,6 +121,19 @@ hold (timed out, or reassigned) is ignored. A sample TypeScript worker is in
 [`examples/ts-worker`](../examples/ts-worker).
 
 ### Enqueue in the same transaction as your write
+
+From Rust, `enqueue_in` applies the same validation and idempotency rules as the API:
+
+```rust
+let mut tx = pool.begin().await?;
+save_order(&mut tx, &order).await?;
+conveyor_postgres::enqueue_in(&mut tx, &NewJob::new("emails", "receipt.send", payload)).await?;
+tx.commit().await?;
+```
+
+This works only for a service that shares conveyor's database. With a database of your
+own, call the HTTP API with an idempotency key and retry until you get an answer.
+From any other language that shares the database, plain SQL works too.
 
 The point of a Postgres-backed queue: the job exists if and only if the order does.
 
@@ -135,12 +158,13 @@ COMMIT;
 | `--api-token` | `CONVEYOR_API_TOKEN` | unset = no auth | serve |
 | `--observe-queues` | `CONVEYOR_OBSERVE_QUEUES` | `default` | serve |
 | `--retention-hours` | `CONVEYOR_RETENTION_HOURS` | 168 | serve; succeeded and cancelled jobs |
-| `--dead-retention-hours` | `CONVEYOR_DEAD_RETENTION_HOURS` | unset (keep) | serve; dead jobs |
+| `--dead-retention-hours` | `CONVEYOR_DEAD_RETENTION_HOURS` | 720 | serve; dead jobs, 0 keeps them forever |
 | `--migrate` | `CONVEYOR_MIGRATE_ON_START` | false | serve |
 | `--queue` | `CONVEYOR_QUEUE` | `default` | work |
 | `--concurrency` | `CONVEYOR_CONCURRENCY` | 16 | work |
 | `--claim-batch` | `CONVEYOR_CLAIM_BATCH` | 16 | work |
+| `--oldest-percent` | `CONVEYOR_OLDEST_PERCENT` | 10 | work; share of claims taken oldest first whatever the priority, 0 for strict priority |
 | `--lease-secs` | `CONVEYOR_LEASE_SECS` | 10 | work; delay before a crashed worker's jobs are retried |
 | `--worker-id` | `CONVEYOR_WORKER_ID` | `$HOSTNAME-pid` | work |
-| `--metrics-bind` | `CONVEYOR_METRICS_BIND` | `0.0.0.0:9090` | work |
+| `--metrics-bind` | `CONVEYOR_METRICS_BIND` | `0.0.0.0:9090` | serve, work |
 | `--shutdown-grace-secs` | `CONVEYOR_SHUTDOWN_GRACE_SECS` | 25 | work |

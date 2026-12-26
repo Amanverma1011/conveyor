@@ -77,12 +77,13 @@ stateDiagram-v2
     [*] --> available: enqueue
     available --> running: claim (attempt += 1, new lease token)
     available --> cancelled: cancel
+    running --> cancelled: cancel requested, worker stops
     running --> succeeded: complete (token matches)
     running --> available: fail retryable / lease expired<br/>run_at = now() + backoff
     running --> dead: fail permanent / attempts exhausted
     dead --> available: requeue (attempt = 0)
     succeeded --> [*]: purged after retention
-    dead --> [*]: purged after dead retention (off by default)
+    dead --> [*]: purged after dead retention (30 days)
     cancelled --> [*]: purged after retention
 ```
 
@@ -212,6 +213,7 @@ jobs (
 | Index | Serves | Why partial |
 |---|---|---|
 | `jobs_claim_idx (queue, priority desc, run_at, id) WHERE state='available'` | claim, KEDA query, ready/scheduled/lag gauges | Finished rows (the vast majority) are not in it, so claims stay fast as history grows |
+| `jobs_oldest_idx (queue, run_at, id) WHERE state='available'` | the share of each claim reserved for the oldest jobs | Only waiting jobs |
 | `jobs_lease_idx (lease_expires_at) WHERE state='running'` | reaper | Only running jobs, typically a few hundred |
 | `jobs_idempotency_idx UNIQUE (queue, idempotency_key) WHERE key IS NOT NULL` | idempotent enqueue | Jobs without a key cost nothing |
 | `jobs_finished_idx (finished_at) WHERE state IN (finished states)` | purge | |
@@ -291,6 +293,7 @@ Postgres stops receiving traffic.
 | A WebSocket worker's lease cannot be renewed in time, or is lost | The session drops the job and sends `cancel`; the reaper retries it |
 | No worker has a handler for a kind | The job waits with its attempts intact and shows in `conveyor_queue_unclaimed` |
 | Handler panics | Caught as a task `JoinError`; recorded as a retryable failure |
+| Operator cancels a running job | The next heartbeat tells the worker; it aborts the handler and records `cancelled`. If the attempt fails or its lease expires first, the job is cancelled instead of retried |
 | Handler hangs | Aborted at `timeout_secs`; retryable failure |
 | Heartbeats keep failing (database slow or unreachable) | The worker abandons the attempt once its lease would have expired, since the reaper may already have handed the job to another worker |
 | Pod gets SIGTERM (deploy, scale-down) | Stops claiming, drains in-flight jobs for 25 s, exits. Jobs still running are retried after lease expiry |
@@ -301,7 +304,7 @@ Postgres stops receiving traffic.
 
 ## Observability
 
-Metrics (Prometheus, `/metrics` on API `:8080` and workers `:9090`):
+Metrics (Prometheus, `/metrics` on `:9090` of API and worker pods):
 
 | Metric | Type | Use |
 |---|---|---|
@@ -316,7 +319,8 @@ Metrics (Prometheus, `/metrics` on API `:8080` and workers `:9090`):
 
 The `kind` label is the job's kind only if the worker has a handler for it, and
 `unknown` otherwise: clients choose kinds, so passing them through would let any
-client create unbounded time series.
+client create unbounded time series. Kinds announced by WebSocket workers get their own
+label up to 200 per replica.
 
 Every API replica exports the same `conveyor_queue_*` gauges (each reads the same
 table). Aggregate them with `max by (queue)`, never `sum`, which multiplies the

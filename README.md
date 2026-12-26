@@ -37,10 +37,11 @@ them.
 | A worker that lost its job cannot overwrite the result | Every write is conditional on a per-attempt **lease token** (fencing) |
 | Crashed or stuck workers don't lose jobs | Short leases (10 s, renewed every ~3 s) expire; the reaper retries or buries the job |
 | Retries don't stampede a recovering service | Exponential backoff with jitter, capped |
-| Enqueue is safe to retry | `Idempotency-Key` → partial unique index; a retry returns the original job |
+| Enqueue is safe to retry | `Idempotency-Key` → partial unique index; a retry returns the original job, and a key reused for a different request is refused |
 | Each cron tick runs once, even with N schedulers | Row lock on the schedule + idempotency key derived from the tick |
 | Rolling deploys don't drop work | SIGTERM → stop claiming → drain in-flight jobs → exit; workers claim only kinds they have a handler for, so a new kind waits for a new worker |
-| Dead jobs are kept | Succeeded and cancelled jobs are purged after retention; dead jobs only if a separate dead retention is set |
+| Urgent jobs don't starve the rest | A tenth of each claim goes to the oldest ready jobs, whatever their priority |
+| Dead jobs are kept | Succeeded and cancelled jobs are purged after retention; dead jobs stay for 30 days by default, or forever |
 | Workers in any language get the same fencing | WebSocket workers never see a lease token; the server writes through it, so a stale ack is rejected |
 
 Delivery is **at-least-once**: a job can run twice if a worker finishes the work and

@@ -1,0 +1,44 @@
+# Prometheus alerting rules. Load with `rule_files`, or paste the groups into a
+# PrometheusRule if you run the operator.
+#
+# Every API replica exports the same conveyor_queue_* gauges because each reads the
+# same table. Always aggregate them with `max by (queue)`; `sum` would multiply the
+# backlog by the number of replicas.
+groups:
+  - name: conveyor
+    rules:
+      - alert: ConveyorQueueLagging
+        expr: max by (queue) (conveyor_queue_lag_seconds) > 60
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: the oldest ready job has waited {{ $value | humanizeDuration }}"
+          description: "Workers are not keeping up. Check worker replicas, autoscaling and handler latency."
+      - alert: ConveyorJobsWithoutWorker
+        # longer than a rollout, during which a new kind legitimately waits
+        expr: max by (queue) (conveyor_queue_unclaimed) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: {{ $value }} ready jobs have a kind no live worker handles"
+          description: "A handler was not deployed, or the workers that have it are down."
+      - alert: ConveyorDeadJobs
+        expr: sum by (queue, kind) (increase(conveyor_jobs_total{outcome="dead"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: jobs of kind {{ $labels.kind }} ran out of attempts"
+          description: "List them with GET /v1/jobs?state=dead, fix the cause, then retry them."
+      - alert: ConveyorLeasesLost
+        expr: sum by (queue) (rate(conveyor_jobs_total{outcome="lease_lost"}[10m])) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: workers keep losing leases"
+          description: "Heartbeats are not reaching Postgres in time: slow database, network trouble or starved workers."
+      - alert: ConveyorMetricsMissing
+        expr: absent(conveyor_queue_ready)
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "No API replica exports queue metrics"
+          description: "Reaping, cron and purging run in the API pods, so they may be down too."

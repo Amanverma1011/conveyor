@@ -43,7 +43,7 @@ cargo deny check                       # cargo install cargo-deny
 
 ```bash
 cargo run -p conveyor -- serve --migrate        # API on :8080 (no token set = no auth, dev only)
-cargo run -p conveyor -- work --queue default   # worker, metrics on :9090
+cargo run -p conveyor -- work --queue default --metrics-bind 127.0.0.1:9091   # 9090 is taken by the API's metrics
 ```
 
 Enqueue something (the demo handlers are `demo.noop`, `demo.sleep`, `demo.flaky`,

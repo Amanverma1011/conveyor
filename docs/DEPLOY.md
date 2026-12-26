@@ -54,9 +54,9 @@ Jobs those pods were running stay `running` until their lease expires
 | Secrets | `conveyor-secrets` (DATABASE_URL, CONVEYOR_API_TOKEN) from External Secrets / Sealed Secrets / CSI driver, never committed |
 | Image | Pin a version tag from GHCR (`release.yml` publishes on `v*` tags, with SBOM and provenance) |
 | Ingress | TLS-terminating Ingress or Gateway in front of `svc/conveyor-api`; the API speaks plain HTTP inside the cluster. WebSocket workers (`/v1/workers/connect`) need an ingress that passes the `Upgrade` header and an idle timeout above the 1 s ping interval (most default to 60 s). No sticky sessions are needed: a worker's session lives on whichever pod it reached |
-| `/metrics` | Served on the API port without auth. Keep it off public ingress (route only `/v1`, `/healthz`, `/readyz`) |
-| Metrics | Scrape annotations are on the pods. Alert on `max by (queue) (conveyor_queue_lag_seconds) > 60`, rising `max by (queue) (conveyor_queue_dead)`, `max by (queue) (conveyor_queue_unclaimed) > 0` for longer than a rollout takes, `rate(conveyor_jobs_total{outcome="lease_lost"}) > 0`. Every API replica exports the same queue gauges, so aggregate them with `max by (queue)`, never `sum` |
-| Retention | `CONVEYOR_RETENTION_HOURS` (default 7 days) bounds table size by deleting succeeded and cancelled jobs. Dead jobs are kept until requeued unless `CONVEYOR_DEAD_RETENTION_HOURS` is set |
+| `/metrics` | Served on port 9090 (`CONVEYOR_METRICS_BIND`), which the Service does not expose, so no ingress can reach it |
+| Metrics | Scrape annotations are on the pods. Alert rules are in [`deploy/monitoring/alerts.yaml`](../deploy/monitoring/alerts.yaml), dashboard queries next to it. Every API replica exports the same queue gauges, so aggregate them with `max by (queue)`, never `sum` |
+| Retention | `CONVEYOR_RETENTION_HOURS` (default 7 days) bounds table size by deleting succeeded and cancelled jobs. Dead jobs are kept 30 days (`CONVEYOR_DEAD_RETENTION_HOURS`; 0 keeps them forever) |
 | Migrations | Expand/contract only (old and new pods overlap during rollout). See DECISIONS ADR-012 |
 | Graceful shutdown | Keep `CONVEYOR_SHUTDOWN_GRACE_SECS` below the worker's `terminationGracePeriodSeconds` (35 s). API pods send `drain` to WebSocket workers and wait up to 20 s, so their grace period is 35 s too |
 

@@ -31,11 +31,11 @@ back, a receipt goes out for an order that does not exist.
 4. Handler errors are retryable or permanent. Retryable errors are retried with
    exponential backoff and jitter until `max_attempts`; then the job is dead.
 5. Jobs of crashed or stuck workers are retried after their lease expires.
-6. Cancel a waiting job; requeue a dead job.
+6. Cancel a waiting or running job; requeue a dead job.
 7. Recurring jobs from cron expressions, firing once per tick across all replicas.
 8. Queue stats: ready, scheduled, running, succeeded, dead, cancelled, lag.
 9. Succeeded and cancelled jobs are purged after a retention period. Dead jobs are
-   kept until an operator acts, unless a separate dead-job retention is set.
+   kept 30 days by default, or until an operator acts if that retention is set to 0.
 
 ## Non-functional requirements
 

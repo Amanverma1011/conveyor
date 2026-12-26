@@ -147,4 +147,3 @@ same worker id replaces the old session. *Proof:* `tests/sockets.rs` and
 3. A live dashboard over WebSocket: stats coalesced into 1 s windows, catch-up then
    live, with replay that tolerates late commits.
 4. Job dependencies (run B after A) via a `depends_on` column.
-5. Cancel a running job: a cancel request the next heartbeat sees.

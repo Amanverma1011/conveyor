@@ -231,7 +231,7 @@ with a `CHECK` constraint that ties `running` to having a lease.
 ## ADR-014: Keyset pagination for listings
 
 `OFFSET 10000` makes Postgres read and discard 10,000 rows. The list endpoint
-returns `next_before` (the last id) and the next page queries
+returns `next_before` (the last job's `created_at` and id, so it outlives the row) and the next page queries
 `(created_at, id) < (cursor's created_at, id)` on the `(created_at desc, id desc)`
 index, so every page costs the same regardless of depth, and rows inserted
 meanwhile do not shift pages.
@@ -313,3 +313,46 @@ dependencies beyond `time`). Before the old crate was removed, both were compare
 
 Stored expressions keep the old crate's weekday numbering (Sunday = 1), so a release
 that still uses the crate reads them correctly during a rolling deploy.
+
+---
+
+## ADR-018: A reused idempotency key is an error unless the request is the same
+
+The first version returned the original job for any repeat of a key. A caller that
+reuses a key by mistake (a constant, a truncated id) then believes its second job was
+enqueued, and nobody notices. Each keyed job now stores a SHA-256 of the request; a
+repeat must match it or gets `409`. `delay` is hashed as sent, so retrying the same
+relative delay later is still the same request.
+
+---
+
+## ADR-019: Cancelling a running job is a request, not a kill
+
+The server cannot reach into a worker, and clearing the lease from outside would look
+like a crash and lose the reason. So `cancel` sets `cancel_requested_at`, the next
+heartbeat returns it, and the worker stops the handler and ends the job through its
+own lease. That takes up to a third of the lease, about 3 s. A job that finishes before the
+worker sees the request stays `succeeded`: its effects happened.
+
+---
+
+## ADR-020: A tenth of each claim ignores priority
+
+Strict priority starves: if urgent jobs arrive as fast as workers finish them, a
+low-priority job never runs. Ageing (raising priority with time) needs constant
+updates or an expression that no index can serve. Instead each claim takes a share of
+its slots by `run_at` alone, from a second partial index. For small claims the share
+is settled at random, so one slot at a time still averages out.
+
+The cost is that index: `conveyor bench` with empty jobs drained about 15% slower with
+it. `--oldest-percent 0` brings back strict priority, though not the index cost.
+
+---
+
+## ADR-021: Schedules in local time
+
+`30 2 * * *` means a time of day and `*/15 * * * *` means an interval, and daylight
+saving needs a different answer for each. A schedule that runs every hour follows
+elapsed time. Any other fires once per matching day: at the first of two
+occurrences, or shifted by the gap when the time does not exist. Timezone data is
+compiled in (`jiff`), so replicas on different base images agree.
