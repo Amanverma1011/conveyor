@@ -14,7 +14,9 @@ mod retry;
 mod stats;
 mod store;
 
-pub use cron_schedule::{CronSchedule, NewCronSchedule, next_fire_after, normalize_cron_expr};
+pub use cron_schedule::{
+    CronSchedule, NewCronSchedule, next_fire_after, normalize_cron_expr, same_fire_times,
+};
 pub use error::{CoreError, Result};
 pub use job::{EnqueueOutcome, Job, JobState, Lease, ListFilter, limits};
 pub use new_job::{NewJob, validate_queue_name};

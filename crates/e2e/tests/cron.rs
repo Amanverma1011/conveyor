@@ -82,6 +82,68 @@ async fn legacy_rows_show_their_stored_expression() {
     store.delete_schedule(&name).await.unwrap();
 }
 
+/// Saves a schedule the way releases before migration 0002 did: the day of week as
+/// typed, no source expression, and a tick that is already due.
+async fn insert_legacy(store: &PgJobStore, cron: &str) -> String {
+    let name = format!("legacy-{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "insert into cron_schedules (name, queue, kind, cron, next_run_at) values ($1, $2, 'k', $3, now() - interval '1 second')",
+    )
+    .bind(&name)
+    .bind(queue())
+    .bind(cron)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    name
+}
+
+async fn stored(store: &PgJobStore, name: &str) -> (String, Option<String>, bool) {
+    sqlx::query_as(
+        "select cron, cron_source, next_run_at <= now() from cron_schedules where name = $1",
+    )
+    .bind(name)
+    .fetch_one(store.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn migrating_rewrites_legacy_weekdays_to_standard_numbering() {
+    let store = store().await;
+    let weekdays = insert_legacy(&store, "0 0 9 * * 1-5").await;
+    conveyor_postgres::migrate(store.pool()).await.unwrap();
+
+    let (cron, source, due) = stored(&store, &weekdays).await;
+    assert_eq!(cron, "0 0 9 * * 2,3,4,5,6");
+    assert_eq!(source.as_deref(), Some("0 0 9 * * 1-5"));
+    assert!(!due, "the tick computed for the wrong day must not fire");
+    let listed = store.list_schedules().await.unwrap();
+    let next = listed
+        .iter()
+        .find(|s| s.name == weekdays)
+        .unwrap()
+        .next_run_at;
+    assert!(!matches!(next.weekday(), Weekday::Sat | Weekday::Sun));
+
+    // running it again changes nothing
+    conveyor_postgres::migrate(store.pool()).await.unwrap();
+    assert_eq!(stored(&store, &weekdays).await.0, "0 0 9 * * 2,3,4,5,6");
+    store.delete_schedule(&weekdays).await.unwrap();
+}
+
+#[tokio::test]
+async fn migrating_leaves_an_unreadable_legacy_schedule_alone() {
+    let store = store().await;
+    let broken = insert_legacy(&store, "not a cron").await;
+    let good = insert_legacy(&store, "0 0 9 * * 1").await;
+    conveyor_postgres::migrate(store.pool()).await.unwrap();
+    assert_eq!(stored(&store, &broken).await.0, "not a cron");
+    assert_eq!(stored(&store, &good).await.0, "0 0 9 * * 2");
+    store.delete_schedule(&broken).await.unwrap();
+    store.delete_schedule(&good).await.unwrap();
+}
+
 #[tokio::test]
 async fn re_saving_an_unchanged_schedule_keeps_a_due_tick() {
     let store = store().await;

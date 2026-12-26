@@ -8,6 +8,7 @@
 mod enqueue;
 mod jobs;
 mod lease;
+mod legacy_cron;
 mod listener;
 mod rows;
 mod schedules;
@@ -19,6 +20,7 @@ pub use store::PgJobStore;
 
 use std::time::Duration;
 
+use conveyor_core::CoreError;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, PgPool};
 
@@ -69,8 +71,13 @@ pub async fn connect(config: &PoolConfig) -> Result<PgPool, sqlx::Error> {
         .await
 }
 
-/// Applies pending migrations. Safe to run from many pods at once: sqlx takes an
-/// advisory lock, so one migrates and the others wait.
-pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
-    sqlx::migrate!("./migrations").run(pool).await
+/// Applies pending migrations, then repairs schedules saved by old releases. Safe to
+/// run from many pods at once: sqlx takes an advisory lock, so one migrates and the
+/// others wait; the repair locks the rows it rewrites.
+pub async fn migrate(pool: &PgPool) -> Result<(), CoreError> {
+    sqlx::migrate!("./migrations")
+        .run(pool)
+        .await
+        .map_err(|error| CoreError::Store(Box::new(error)))?;
+    legacy_cron::repair(pool).await
 }

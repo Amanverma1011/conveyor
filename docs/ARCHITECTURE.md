@@ -176,6 +176,11 @@ Every API pod's maintenance loop runs `enqueue_due_cron` each second:
 The test `cron_tick_fires_exactly_once_across_concurrent_schedulers` runs eight
 schedulers at once against one due schedule.
 
+Schedules saved before migration 0002 kept weekday numbers in the evaluator's own
+numbering (Sunday = 1), so `1-5` ran Sunday to Thursday. `conveyor migrate` rewrites
+them to standard numbering and logs each schedule whose days change. A schedule it
+cannot read is logged and left alone.
+
 ## Data model
 
 ```sql

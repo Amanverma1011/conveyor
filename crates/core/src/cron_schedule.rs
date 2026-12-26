@@ -91,6 +91,16 @@ pub fn normalize_cron_expr(expr: &str) -> Result<String> {
     Ok(normalized)
 }
 
+/// Whether two normalized expressions describe the same set of times, however they
+/// are written (`MON-FRI` and `2,3,4,5,6`).
+pub fn same_fire_times(a: &str, b: &str) -> Result<bool> {
+    let parse = |expr: &str| {
+        cron::Schedule::from_str(expr)
+            .map_err(|e| CoreError::validation(format!("invalid cron expression `{expr}`: {e}")))
+    };
+    Ok(parse(a)?.timeunitspec_eq(&parse(b)?))
+}
+
 /// Next fire time strictly after `after`.
 pub fn next_fire_after(normalized_expr: &str, after: DateTime<Utc>) -> Result<DateTime<Utc>> {
     let schedule = cron::Schedule::from_str(normalized_expr)
