@@ -13,7 +13,7 @@ no leader election is needed.
 ```
 enqueue ─► Postgres ─► worker claims (SKIP LOCKED) ─► handler runs ─► complete / retry / dead
              ▲   │                │ heartbeat keeps the lease alive
-             │   └─ NOTIFY wakes idle workers in ~1 ms
+             │   └─ NOTIFY wakes idle workers in ~2 ms
              └──── reaper takes back jobs from crashed workers (lease expired)
 ```
 

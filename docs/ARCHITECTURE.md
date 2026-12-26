@@ -137,7 +137,7 @@ sequenceDiagram
   worker never holds more leases than it can run.
 - **Wakeups.** An idle worker waits on NOTIFY or a 1 s poll, whichever comes first.
   NOTIFY is transactional (sent only on commit), so a worker is never woken for a
-  rolled-back job. Measured pickup p99 is 2.1 ms.
+  rolled-back job. Measured pickup p99 is 3.7–4.9 ms (README).
 - **Isolation.** Each handler runs in its own Tokio task: a panic becomes a
   retryable failure instead of killing the worker, and a timeout aborts the task.
 

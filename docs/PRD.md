@@ -41,8 +41,8 @@ back, a receipt goes out for an order that does not exist.
 
 | Requirement | Target | Measured |
 |---|---|---|
-| Pickup latency on an idle worker | p99 < 10 ms | p99 2.1 ms |
-| Throughput on a single Postgres | > 5,000 jobs/s | 12,700 jobs/s (4 workers) |
+| Pickup latency on an idle worker | p99 < 10 ms | p99 3.7–4.9 ms at 200 jobs/s |
+| Throughput on a single Postgres | > 5,000 jobs/s | 10,400–11,500 jobs/s (4 workers, laptop) |
 | Duplicate execution without a crash | 0 | 0 across all benchmark and test runs |
 | Lost jobs on worker crash or deploy | 0 | covered by fencing, reaper and drain tests |
 | API and workers | stateless, horizontally scalable | yes; KEDA and HPA |

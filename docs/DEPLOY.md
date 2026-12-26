@@ -42,7 +42,7 @@ kubectl -n conveyor delete pod -l app.kubernetes.io/name=conveyor-worker --grace
 ```
 
 Jobs those pods were running stay `running` until their lease expires
-(`timeout_secs`), then the reaper retries them on the remaining pods. Nothing is lost;
+(10 s by default, whatever the job's `timeout_secs`), then the reaper retries them on the remaining pods. Nothing is lost;
 `GET /v1/queues/default/stats` shows the count settle.
 
 ## Production checklist

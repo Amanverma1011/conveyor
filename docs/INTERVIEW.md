@@ -9,7 +9,7 @@
 > token, and heartbeat it. If a worker crashes, the lease expires and the job is
 > retried elsewhere, and a stale worker that wakes up late can't overwrite the
 > result. It runs on Kubernetes with workers autoscaled by KEDA on queue depth. On my
-> laptop it drains about 12,700 jobs a second with 2 ms p99 pickup latency, and the
+> laptop it drains about 11,000 jobs a second with under 5 ms p99 pickup latency, and the
 > benchmark verifies zero duplicate executions."
 
 Then stop and let them pick a thread.
@@ -93,7 +93,7 @@ only one replica holds each due schedule. The job it inserts has idempotency key
 once per tick. Tested with 8 concurrent schedulers.
 
 ### 10. Why NOTIFY if you also poll?
-NOTIFY gives ~1 ms pickup (measured p99 2.1 ms) without hammering the database, but it
+NOTIFY gives ~1.5 ms median pickup (measured p99 under 5 ms) without hammering the database, but it
 isn't durable: notifications during a reconnect are lost. So it's a hint, and a 1 s
 poll is the safety net. NOTIFY is transactional, so it never announces a job that
 rolled back.
@@ -147,6 +147,4 @@ same worker id replaces the old session. *Proof:* `tests/sockets.rs` and
 3. A live dashboard over WebSocket: stats coalesced into 1 s windows, catch-up then
    live, with replay that tolerates late commits.
 4. Job dependencies (run B after A) via a `depends_on` column.
-5. Replace chrono once the cron and sqlx crates no longer need it (cargo-deny flags
-   chrono as unmaintained; currently an explicit, documented exception).
-6. Cancel a running job: a cancel request the next heartbeat sees.
+5. Cancel a running job: a cancel request the next heartbeat sees.
