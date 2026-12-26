@@ -2,10 +2,10 @@
 //! wire format can stay stable while the domain evolves, and so internal fields
 //! (the lease token) can never leak by accident.
 
-use chrono::{DateTime, Utc};
 use conveyor_core::{Job, JobState, NewCronSchedule, NewJob, limits};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::error::ApiError;
@@ -31,7 +31,8 @@ pub struct EnqueueRequest {
     pub timeout_secs: Option<i32>,
     /// Absolute start time. Mutually exclusive with `delay_secs`.
     #[garde(skip)]
-    pub run_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub run_at: Option<OffsetDateTime>,
     /// Relative start time. Mutually exclusive with `run_at`.
     #[garde(skip)]
     pub delay_secs: Option<u32>,
@@ -83,15 +84,20 @@ pub struct JobView {
     pub priority: i16,
     pub attempt: i32,
     pub max_attempts: i32,
-    pub run_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub run_at: OffsetDateTime,
     pub timeout_secs: i32,
     pub idempotency_key: Option<String>,
     pub locked_by: Option<String>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub lease_expires_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 
 impl From<Job> for JobView {

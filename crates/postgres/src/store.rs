@@ -1,11 +1,11 @@
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use conveyor_core::{
     CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, Job, JobStore, Lease, ListFilter,
     NewCronSchedule, NewJob, QueueGauges, QueueStats, Result, RetryPolicy, WorkerSession,
 };
 use sqlx::{PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::listener::NOTIFY_CHANNEL;
@@ -36,7 +36,7 @@ pub(crate) fn secs(duration: Duration) -> f64 {
 
 /// The database clock. Inside a transaction `now()` is the transaction's start
 /// time, so every statement in it agrees.
-pub(crate) async fn db_now(tx: &mut Transaction<'_, Postgres>) -> Result<DateTime<Utc>> {
+pub(crate) async fn db_now(tx: &mut Transaction<'_, Postgres>) -> Result<OffsetDateTime> {
     sqlx::query_scalar("select now()")
         .fetch_one(&mut **tx)
         .await

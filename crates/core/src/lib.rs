@@ -6,6 +6,7 @@
 //! runtime and the HTTP API depend only on the port.
 
 mod cron_dow;
+mod cron_eval;
 mod cron_schedule;
 mod error;
 mod job;

@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 conveyor-core.workspace = true
 axum.workspace = true
-chrono.workspace = true
+time.workspace = true
 futures-util.workspace = true
 garde.workspace = true
 rand.workspace = true

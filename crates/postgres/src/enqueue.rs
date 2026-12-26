@@ -1,8 +1,8 @@
 //! Enqueueing jobs, one at a time or in bulk.
 
-use chrono::{DateTime, Utc};
 use conveyor_core::{CoreError, EnqueueOutcome, Job, NewJob, Result};
 use sqlx::{PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::rows::{InsertedRow, JobRow};
@@ -98,7 +98,7 @@ pub(crate) async fn enqueue_many(pool: &PgPool, jobs: Vec<NewJob>) -> Result<u64
     let priorities: Vec<i16> = jobs.iter().map(|j| j.priority).collect();
     let max_attempts: Vec<i32> = jobs.iter().map(|j| j.max_attempts).collect();
     let timeouts: Vec<i32> = jobs.iter().map(|j| j.timeout_secs).collect();
-    let run_ats: Vec<Option<DateTime<Utc>>> = jobs.iter().map(|j| j.run_at).collect();
+    let run_ats: Vec<Option<OffsetDateTime>> = jobs.iter().map(|j| j.run_at).collect();
     let delays: Vec<Option<f64>> = jobs.iter().map(|j| j.delay.map(secs)).collect();
 
     let mut tx = pool.begin().await.map_err(db)?;

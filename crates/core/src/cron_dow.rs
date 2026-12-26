@@ -1,10 +1,9 @@
-//! Translation of the standard cron day-of-week field into the numbering of the
-//! `cron` crate.
+//! Translation of the standard cron day-of-week field into the stored numbering.
 //!
 //! Standard cron numbers days 0..=6 with Sunday = 0 (7 is also accepted as Sunday).
-//! The `cron` crate numbers them 1..=7 with Sunday = 1. Passing a standard field
-//! through unchanged shifts every weekday by one, so `1-5` (Monday to Friday) would
-//! run Sunday to Thursday.
+//! Stored expressions number them 1..=7 with Sunday = 1. Storing a standard field
+//! unchanged would shift every weekday by one, so `1-5` (Monday to Friday) would run
+//! Sunday to Thursday.
 
 use std::collections::BTreeSet;
 
@@ -14,7 +13,7 @@ const SUNDAY: u8 = 0;
 const SATURDAY: u8 = 6;
 
 /// Turns a standard day-of-week field (`*`, numbers 0-7, names, lists, ranges and
-/// steps) into an explicit list in the `cron` crate's numbering.
+/// steps) into an explicit list in the stored numbering.
 pub(crate) fn translate_day_of_week(field: &str) -> Result<String> {
     if field == "*" || field == "?" {
         return Ok("*".to_owned());
@@ -26,8 +25,8 @@ pub(crate) fn translate_day_of_week(field: &str) -> Result<String> {
     if days.len() == 7 {
         return Ok("*".to_owned());
     }
-    let crate_days: Vec<String> = days.iter().map(|day| (day + 1).to_string()).collect();
-    Ok(crate_days.join(","))
+    let stored_days: Vec<String> = days.iter().map(|day| (day + 1).to_string()).collect();
+    Ok(stored_days.join(","))
 }
 
 /// Expands one list element (`3`, `mon-fri`, `*/2`, `1-5/2`, `2/3`) into days 0..=6.

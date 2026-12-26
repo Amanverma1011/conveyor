@@ -5,10 +5,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use conveyor_core::{CoreError, JobState, JobStore, NewJob};
 use conveyor_e2e::{LEASE, futures_join, queue, store};
 use serde_json::json;
+use time::OffsetDateTime;
 
 #[tokio::test]
 async fn enqueue_then_claim_leases_the_job() {
@@ -27,7 +27,7 @@ async fn enqueue_then_claim_leases_the_job() {
     assert_eq!(job.attempt, 1);
     assert_eq!(job.locked_by.as_deref(), Some("w1"));
     assert!(job.lease().is_some());
-    assert!(job.lease_expires_at.unwrap() > Utc::now());
+    assert!(job.lease_expires_at.unwrap() > OffsetDateTime::now_utc());
 
     assert!(
         store.claim(&q, "w2", 10, LEASE).await.unwrap().is_empty(),
@@ -141,7 +141,10 @@ async fn future_jobs_wait_for_run_at() {
     let store = store().await;
     let q = queue();
     store
-        .enqueue(NewJob::new(&q, "k", json!({})).run_at(Utc::now() + chrono::Duration::hours(1)))
+        .enqueue(
+            NewJob::new(&q, "k", json!({}))
+                .run_at(OffsetDateTime::now_utc() + time::Duration::hours(1)),
+        )
         .await
         .unwrap();
     assert_eq!(store.claim(&q, "w", 10, LEASE).await.unwrap(), vec![]);
@@ -159,7 +162,7 @@ async fn delays_are_measured_by_the_database_clock() {
         .await
         .unwrap()
         .into_job();
-    assert_eq!(one.run_at - one.created_at, chrono::Duration::seconds(60));
+    assert_eq!(one.run_at - one.created_at, time::Duration::seconds(60));
 
     store
         .enqueue_many(vec![

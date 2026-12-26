@@ -9,7 +9,6 @@ publish = false
 
 [dependencies]
 conveyor-core.workspace = true
-chrono.workspace = true
 metrics.workspace = true
 rand.workspace = true
 serde.workspace = true

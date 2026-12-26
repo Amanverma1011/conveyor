@@ -39,7 +39,7 @@ USAGE.
 | Kafka | Huge throughput, replay | Per-job retry/delay/priority is awkward; a lot to operate for a job queue |
 
 Most product teams' job volume is in the hundreds to low thousands per second, far
-below the ~12,700 jobs/s one laptop Postgres sustains here. Below that point, removing
+below the ~11,000 jobs/s one laptop Postgres sustains here. Below that point, removing
 an entire system (and the bugs between two systems) is worth more than headroom.
 Above it, see ADR-007.
 
@@ -114,7 +114,8 @@ due tick, exactly one job.
 
 ## ADR-007: Throughput limits and the scaling path {#adr-007}
 
-Measured drain throughput for no-op jobs:
+Drain throughput for no-op jobs, from one early session on a noisy laptop. Read it for
+the shape, not the values; the README has the current numbers:
 
 | Workers (× 32 concurrency) | 1 | 2 | 4 | 8 |
 |---|---|---|---|---|
@@ -168,7 +169,7 @@ Pure polling forces a choice between latency (poll often, burn queries) and load
 | Mode | Idle queries per worker | Pickup latency |
 |---|---|---|
 | Poll every 1 s | 1/s | ~500 ms average |
-| **NOTIFY + 1 s poll fallback** | 1/s | **p50 0.9 ms, p99 2.1 ms** (measured) |
+| **NOTIFY + 1 s poll fallback** | 1/s | **p50 1.5–1.6 ms, p99 3.7–4.9 ms** (measured) |
 
 NOTIFY is not durable: messages sent while the listener is reconnecting are lost.
 That is fine because it is only a hint. The poll still runs, and the listener wakes
@@ -298,3 +299,17 @@ the same as for in-process workers and a stale ack is rejected.
 - The protocol is versioned (`protocol: 1` in `hello`); a server rejects versions
   it does not speak (1008).
 
+---
+
+## ADR-017: `time` for timestamps, and our own cron evaluator
+
+`chrono` is flagged as unmaintained (RUSTSEC-2026-0543), and the `cron` crate depends
+on it. sqlx supports `time` directly, so only cron stood in the way.
+
+A normalized expression is six fields of numbers, ranges, lists and steps, so the
+evaluator is six bit masks and a scan over days (`core/src/cron_eval.rs`, no
+dependencies beyond `time`). Before the old crate was removed, both were compared on
+74,836 fire times from about 18,700 random expressions, with no difference.
+
+Stored expressions keep the old crate's weekday numbering (Sunday = 1), so a release
+that still uses the crate reads them correctly during a rolling deploy.

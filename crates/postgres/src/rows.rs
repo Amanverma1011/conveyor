@@ -1,8 +1,8 @@
 //! Row types and their conversion into domain types. Keeping them separate from the
 //! domain model means a schema change never leaks into `conveyor-core`.
 
-use chrono::{DateTime, Utc};
 use conveyor_core::{CoreError, CronSchedule, Job};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
@@ -15,16 +15,16 @@ pub(crate) struct JobRow {
     priority: i16,
     attempt: i32,
     max_attempts: i32,
-    run_at: DateTime<Utc>,
+    run_at: OffsetDateTime,
     timeout_secs: i32,
     idempotency_key: Option<String>,
     lease_token: Option<Uuid>,
-    lease_expires_at: Option<DateTime<Utc>>,
+    lease_expires_at: Option<OffsetDateTime>,
     locked_by: Option<String>,
     last_error: Option<String>,
-    created_at: DateTime<Utc>,
-    started_at: Option<DateTime<Utc>>,
-    finished_at: Option<DateTime<Utc>>,
+    created_at: OffsetDateTime,
+    started_at: Option<OffsetDateTime>,
+    finished_at: Option<OffsetDateTime>,
 }
 
 impl TryFrom<JobRow> for Job {
@@ -78,8 +78,8 @@ pub(crate) struct ScheduleRow {
     /// The client's expression; null on rows saved before migration 0002.
     pub cron_source: Option<String>,
     pub enabled: bool,
-    pub next_run_at: DateTime<Utc>,
-    pub last_enqueued_at: Option<DateTime<Utc>>,
+    pub next_run_at: OffsetDateTime,
+    pub last_enqueued_at: Option<OffsetDateTime>,
 }
 
 impl From<ScheduleRow> for CronSchedule {

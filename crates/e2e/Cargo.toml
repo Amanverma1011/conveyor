@@ -21,7 +21,7 @@ tokio-tungstenite = "0.30"
 uuid.workspace = true
 
 [dev-dependencies]
-chrono.workspace = true
+time.workspace = true
 tower.workspace = true
 http-body-util = "0.1"
 

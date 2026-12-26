@@ -64,7 +64,7 @@ fn record_wait(job: &Job) {
     };
     // both timestamps come from the database clock, so the wait is never negative
     // unless the row was edited by hand; such a sample is skipped, not clamped
-    if let Ok(waited) = (started - job.run_at).to_std() {
+    if let Ok(waited) = Duration::try_from(started - job.run_at) {
         metrics::histogram!("conveyor_job_wait_seconds", "queue" => job.queue.clone())
             .record(waited.as_secs_f64());
     }

@@ -119,6 +119,7 @@ async fn latency(
 
     let percentiles: Vec<f64> = sqlx::query_scalar(
         r"
+        --sql bench latency percentiles
         select percentile_cont(array[0.5, 0.95, 0.99]::float8[]) within group (
             order by extract(epoch from started_at - created_at) * 1000)
         from jobs where queue = $1

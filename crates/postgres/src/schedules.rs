@@ -1,8 +1,8 @@
 //! Cron schedules.
 
-use chrono::{DateTime, Utc};
 use conveyor_core::{CoreError, CronSchedule, NewCronSchedule, NewJob, Result, next_fire_after};
 use sqlx::{Acquire, PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 
 use crate::enqueue::insert_job;
 use crate::rows::ScheduleRow;
@@ -13,13 +13,13 @@ use crate::store::{db, db_now, notify};
 pub(crate) async fn fire_schedule(
     tx: &mut Transaction<'_, Postgres>,
     schedule: &ScheduleRow,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> Result<bool> {
     // two guards against double fires: the row lock taken by the caller, and an
     // idempotency key derived from the tick, in case a tick is ever retried.
     let tick = schedule.next_run_at;
     let job = NewJob::new(&schedule.queue, &schedule.kind, schedule.payload.clone())
-        .idempotency_key(format!("cron:{}:{}", schedule.name, tick.timestamp()));
+        .idempotency_key(format!("cron:{}:{}", schedule.name, tick.unix_timestamp()));
     let fired = insert_job(tx, &job).await?.is_some();
     if fired {
         notify(tx, &schedule.queue).await?;

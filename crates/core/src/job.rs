@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::error::{CoreError, Result};
@@ -101,16 +101,21 @@ pub struct Job {
     /// job's `attempt` is the attempt in progress.
     pub attempt: i32,
     pub max_attempts: i32,
-    pub run_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub run_at: OffsetDateTime,
     pub timeout_secs: i32,
     pub idempotency_key: Option<String>,
     pub lease_token: Option<Uuid>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub lease_expires_at: Option<OffsetDateTime>,
     pub locked_by: Option<String>,
     pub last_error: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 
 impl Job {

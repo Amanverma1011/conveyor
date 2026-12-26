@@ -168,6 +168,32 @@ pub(crate) async fn fail(
     }
 }
 
+/// What happens to each expired job, as the columns the update unnests.
+#[derive(Default)]
+struct Verdicts {
+    ids: Vec<Uuid>,
+    states: Vec<&'static str>,
+    delays: Vec<Option<f64>>,
+}
+
+impl Verdicts {
+    fn decide(expired: Vec<(Uuid, i32, i32)>, policy: &RetryPolicy) -> Self {
+        let mut verdicts = Self::default();
+        for (id, attempt, max_attempts) in expired {
+            let kind = FailureKind::Retryable;
+            let (state, delay) =
+                match decide_failure(attempt, max_attempts, kind, policy, rand::random()) {
+                    FailureOutcome::RetryAfter(delay) => (JobState::Available, Some(secs(delay))),
+                    FailureOutcome::Dead => (JobState::Dead, None),
+                };
+            verdicts.ids.push(id);
+            verdicts.states.push(state.as_str());
+            verdicts.delays.push(delay);
+        }
+        verdicts
+    }
+}
+
 pub(crate) async fn reap_expired(pool: &PgPool, policy: &RetryPolicy, limit: u32) -> Result<u64> {
     let mut tx = pool.begin().await.map_err(db)?;
     // lock the expired rows so two reapers (one per API replica) never process
@@ -190,30 +216,7 @@ pub(crate) async fn reap_expired(pool: &PgPool, policy: &RetryPolicy, limit: u32
         return Ok(0);
     }
 
-    let mut ids = Vec::with_capacity(expired.len());
-    let mut states = Vec::with_capacity(expired.len());
-    let mut delays = Vec::with_capacity(expired.len());
-    for (id, attempt, max_attempts) in expired {
-        let outcome = decide_failure(
-            attempt,
-            max_attempts,
-            FailureKind::Retryable,
-            policy,
-            rand::random(),
-        );
-        ids.push(id);
-        match outcome {
-            FailureOutcome::RetryAfter(delay) => {
-                states.push(JobState::Available.as_str());
-                delays.push(Some(secs(delay)));
-            }
-            FailureOutcome::Dead => {
-                states.push(JobState::Dead.as_str());
-                delays.push(None);
-            }
-        }
-    }
-
+    let verdicts = Verdicts::decide(expired, policy);
     let reaped = sqlx::query(
         r"
         --sql reap expired update
@@ -227,9 +230,9 @@ pub(crate) async fn reap_expired(pool: &PgPool, policy: &RetryPolicy, limit: u32
          where j.id = u.id
         ",
     )
-    .bind(&ids)
-    .bind(&states)
-    .bind(&delays)
+    .bind(&verdicts.ids)
+    .bind(&verdicts.states)
+    .bind(&verdicts.delays)
     .execute(&mut *tx)
     .await
     .map_err(db)?

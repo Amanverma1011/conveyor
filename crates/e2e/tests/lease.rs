@@ -3,11 +3,11 @@
 
 use std::time::Duration;
 
-use chrono::Utc;
 use conveyor_core::{CoreError, FailureOutcome, Job, JobState, JobStore, NewJob};
 use conveyor_e2e::{LEASE, fast_retry, queue, store};
 use conveyor_postgres::PgJobStore;
 use serde_json::json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Runs the reaper until the job reaches `state`. Tests in this file run in
@@ -118,7 +118,7 @@ async fn failure_with_retry_reschedules_with_a_delay() {
 
     let job = store.get(job.id).await.unwrap();
     assert_eq!(job.state, JobState::Available);
-    assert!(job.run_at > Utc::now() + chrono::Duration::seconds(50));
+    assert!(job.run_at > OffsetDateTime::now_utc() + time::Duration::seconds(50));
     assert_eq!(job.last_error.as_deref(), Some("503 from upstream"));
     assert!(job.lease_token.is_none());
     assert!(

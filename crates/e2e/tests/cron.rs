@@ -3,10 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{Datelike, Utc, Weekday};
 use conveyor_core::{JobStore, ListFilter, NewCronSchedule};
 use conveyor_postgres::PgJobStore;
 use serde_json::json;
+use time::{OffsetDateTime, Weekday};
 use uuid::Uuid;
 
 use conveyor_e2e::{futures_join, make_schedule_due, queue, store};
@@ -54,13 +54,16 @@ async fn weekday_schedules_never_fire_on_a_weekend() {
         "the client's expression is shown"
     );
     assert!(
-        !matches!(saved.next_run_at.weekday(), Weekday::Sat | Weekday::Sun),
+        !matches!(
+            saved.next_run_at.weekday(),
+            Weekday::Saturday | Weekday::Sunday
+        ),
         "next run {} is on a weekend",
         saved.next_run_at
     );
 
     let sunday = store.upsert_schedule(schedule("0 9 * * 0")).await.unwrap();
-    assert_eq!(sunday.next_run_at.weekday(), Weekday::Sun);
+    assert_eq!(sunday.next_run_at.weekday(), Weekday::Sunday);
 }
 
 #[tokio::test]
@@ -124,7 +127,10 @@ async fn migrating_rewrites_legacy_weekdays_to_standard_numbering() {
         .find(|s| s.name == weekdays)
         .unwrap()
         .next_run_at;
-    assert!(!matches!(next.weekday(), Weekday::Sat | Weekday::Sun));
+    assert!(!matches!(
+        next.weekday(),
+        Weekday::Saturday | Weekday::Sunday
+    ));
 
     // running it again changes nothing
     conveyor_postgres::migrate(store.pool()).await.unwrap();
@@ -167,7 +173,7 @@ async fn re_saving_an_unchanged_schedule_keeps_a_due_tick() {
     };
     let changed = store.upsert_schedule(changed).await.unwrap();
     assert!(
-        changed.next_run_at > chrono::Utc::now(),
+        changed.next_run_at > OffsetDateTime::now_utc(),
         "a new cron recomputes the next run"
     );
     store.delete_schedule(&new.name).await.unwrap();
@@ -237,7 +243,7 @@ async fn cron_tick_fires_exactly_once_across_concurrent_schedulers() {
         .find(|s| s.name == name)
         .unwrap();
     assert!(
-        schedule.next_run_at > Utc::now(),
+        schedule.next_run_at > OffsetDateTime::now_utc(),
         "schedule advanced to its next tick"
     );
     store.delete_schedule(&name).await.unwrap();

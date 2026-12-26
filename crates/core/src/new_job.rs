@@ -1,7 +1,10 @@
 //! Enqueue requests and their validation.
 
-use chrono::{DateTime, Utc};
+use std::fmt::Debug;
+use std::ops::RangeInclusive;
+
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::error::{CoreError, Result};
 use crate::job::limits;
@@ -17,7 +20,8 @@ pub struct NewJob {
     pub max_attempts: i32,
     pub timeout_secs: i32,
     /// Absolute start time. `None` (and no `delay`) means "now".
-    pub run_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub run_at: Option<OffsetDateTime>,
     /// Start this long after the database's `now()`. Relative delays are resolved by
     /// the database clock, not the caller's, so clock skew cannot shift them.
     /// Mutually exclusive with `run_at`.
@@ -64,7 +68,7 @@ impl NewJob {
     }
 
     #[must_use]
-    pub fn run_at(mut self, run_at: DateTime<Utc>) -> Self {
+    pub fn run_at(mut self, run_at: OffsetDateTime) -> Self {
         self.run_at = Some(run_at);
         self
     }
@@ -85,74 +89,94 @@ impl NewJob {
     /// invalid input never reaches SQL.
     pub fn validate(&self) -> Result<()> {
         validate_queue_name(&self.queue)?;
-        if self.kind.is_empty() || self.kind.len() > limits::MAX_KIND_LEN {
-            return Err(CoreError::validation(format!(
-                "kind must be 1..={} bytes",
-                limits::MAX_KIND_LEN
-            )));
+        validate_kind(&self.kind)?;
+        in_range("priority", &self.priority, &limits::PRIORITY_RANGE)?;
+        in_range(
+            "max_attempts",
+            &self.max_attempts,
+            &limits::MAX_ATTEMPTS_RANGE,
+        )?;
+        in_range(
+            "timeout_secs",
+            &self.timeout_secs,
+            &limits::TIMEOUT_SECS_RANGE,
+        )?;
+        self.validate_start()?;
+        if let Some(key) = &self.idempotency_key {
+            validate_idempotency_key(key)?;
         }
-        if self.kind.chars().any(char::is_control) {
-            return Err(CoreError::validation(
-                "kind must not contain control characters",
-            ));
-        }
-        if !limits::PRIORITY_RANGE.contains(&self.priority) {
-            return Err(CoreError::validation(format!(
-                "priority must be in {:?}",
-                limits::PRIORITY_RANGE
-            )));
-        }
-        if !limits::MAX_ATTEMPTS_RANGE.contains(&self.max_attempts) {
-            return Err(CoreError::validation(format!(
-                "max_attempts must be in {:?}",
-                limits::MAX_ATTEMPTS_RANGE
-            )));
-        }
-        if !limits::TIMEOUT_SECS_RANGE.contains(&self.timeout_secs) {
-            return Err(CoreError::validation(format!(
-                "timeout_secs must be in {:?}",
-                limits::TIMEOUT_SECS_RANGE
-            )));
-        }
+        validate_payload(&self.payload)
+    }
+
+    fn validate_start(&self) -> Result<()> {
         if self.run_at.is_some() && self.delay.is_some() {
             return Err(CoreError::validation("set run_at or delay, not both"));
         }
-        if self
-            .delay
-            .is_some_and(|d| d.as_secs() > limits::MAX_DELAY_SECS)
-        {
-            return Err(CoreError::validation(format!(
-                "delay must be at most {} seconds",
-                limits::MAX_DELAY_SECS
-            )));
+        match self.delay {
+            Some(delay) if delay.as_secs() > limits::MAX_DELAY_SECS => Err(CoreError::validation(
+                format!("delay must be at most {} seconds", limits::MAX_DELAY_SECS),
+            )),
+            _ => Ok(()),
         }
-        if let Some(key) = &self.idempotency_key {
-            if key.is_empty() || key.len() > limits::MAX_IDEMPOTENCY_KEY_LEN {
-                return Err(CoreError::validation(format!(
-                    "idempotency_key must be 1..={} bytes",
-                    limits::MAX_IDEMPOTENCY_KEY_LEN
-                )));
-            }
-            if key.contains('\0') {
-                return Err(CoreError::validation(
-                    "idempotency_key must not contain NUL characters",
-                ));
-            }
-        }
-        if json_contains_nul(&self.payload) {
-            return Err(CoreError::validation(
-                "payload must not contain NUL characters (\\u0000) in strings or keys",
-            ));
-        }
-        let payload_len = serde_json::to_vec(&self.payload).map_or(usize::MAX, |bytes| bytes.len());
-        if payload_len > limits::MAX_PAYLOAD_BYTES {
-            return Err(CoreError::validation(format!(
-                "payload is {payload_len} bytes; the limit is {}",
-                limits::MAX_PAYLOAD_BYTES
-            )));
-        }
-        Ok(())
     }
+}
+
+fn in_range<T: PartialOrd + Debug>(name: &str, value: &T, range: &RangeInclusive<T>) -> Result<()> {
+    if range.contains(value) {
+        Ok(())
+    } else {
+        Err(CoreError::validation(format!(
+            "{name} must be in {range:?}"
+        )))
+    }
+}
+
+fn validate_kind(kind: &str) -> Result<()> {
+    if kind.is_empty() || kind.len() > limits::MAX_KIND_LEN {
+        return Err(CoreError::validation(format!(
+            "kind must be 1..={} bytes",
+            limits::MAX_KIND_LEN
+        )));
+    }
+    if kind.chars().any(char::is_control) {
+        return Err(CoreError::validation(
+            "kind must not contain control characters",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_idempotency_key(key: &str) -> Result<()> {
+    if key.is_empty() || key.len() > limits::MAX_IDEMPOTENCY_KEY_LEN {
+        return Err(CoreError::validation(format!(
+            "idempotency_key must be 1..={} bytes",
+            limits::MAX_IDEMPOTENCY_KEY_LEN
+        )));
+    }
+    if key.contains('\0') {
+        return Err(CoreError::validation(
+            "idempotency_key must not contain NUL characters",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_payload(payload: &serde_json::Value) -> Result<()> {
+    if json_contains_nul(payload) {
+        return Err(CoreError::validation(
+            "payload must not contain NUL characters (\\u0000) in strings or keys",
+        ));
+    }
+    let len = serde_json::to_vec(payload)
+        .map_err(|e| CoreError::validation(format!("payload cannot be encoded: {e}")))?
+        .len();
+    if len > limits::MAX_PAYLOAD_BYTES {
+        return Err(CoreError::validation(format!(
+            "payload is {len} bytes; the limit is {}",
+            limits::MAX_PAYLOAD_BYTES
+        )));
+    }
+    Ok(())
 }
 
 /// Postgres `jsonb` and `text` cannot store U+0000, so it is rejected up front
@@ -195,7 +219,6 @@ pub fn validate_queue_name(queue: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use serde_json::json;
 
     fn valid() -> NewJob {
@@ -240,7 +263,12 @@ mod tests {
     fn run_at_and_delay_are_exclusive() {
         let delayed = valid().delay(std::time::Duration::from_secs(5));
         assert!(delayed.clone().validate().is_ok());
-        assert!(delayed.run_at(Utc::now()).validate().is_err());
+        assert!(
+            delayed
+                .run_at(OffsetDateTime::now_utc())
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]

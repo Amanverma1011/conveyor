@@ -3,12 +3,7 @@
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    # chrono is marked unmaintained (not vulnerable). It comes in through sqlx and
-    # cron as well as our own code, so dropping it means replacing all three.
-    # Tracked as a follow-up: move to jiff once sqlx and cron support it.
-    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no known vulnerability; transitive via sqlx and cron" },
-]
+ignore = []
 
 [licenses]
 version = 2

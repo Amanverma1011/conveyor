@@ -4,9 +4,9 @@
 //! days from Sunday = 1, so `1-5` ran Sunday to Thursday. Rewriting needs the cron
 //! parser, so it runs right after the SQL migrations instead of inside one.
 
-use chrono::{DateTime, Utc};
 use conveyor_core::{Result, next_fire_after, normalize_cron_expr, same_fire_times};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 
 use crate::store::{db, db_now};
 
@@ -60,7 +60,7 @@ pub(crate) async fn repair(pool: &PgPool) -> Result<()> {
 /// The expression in the evaluator's numbering, and its next fire time if that
 /// changed. A schedule that already ran on the right days keeps its tick, even a due
 /// one.
-fn reread(typed: &str, now: DateTime<Utc>) -> Result<(String, Option<DateTime<Utc>>)> {
+fn reread(typed: &str, now: OffsetDateTime) -> Result<(String, Option<OffsetDateTime>)> {
     let cron = normalize_cron_expr(typed)?;
     let next = if same_fire_times(typed, &cron)? {
         None
@@ -72,14 +72,14 @@ fn reread(typed: &str, now: DateTime<Utc>) -> Result<(String, Option<DateTime<Ut
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
+    use time::macros::datetime;
 
     use super::reread;
 
     #[test]
     fn only_numbered_weekdays_change_meaning() {
-        let friday = Utc.with_ymd_and_hms(2026, 12, 25, 10, 0, 0).unwrap();
-        let monday = Utc.with_ymd_and_hms(2026, 12, 28, 9, 0, 0).unwrap();
+        let friday = datetime!(2026-12-25 10:00 UTC);
+        let monday = datetime!(2026-12-28 9:00 UTC);
         assert_eq!(
             reread("0 0 9 * * 1-5", friday).unwrap(),
             ("0 0 9 * * 2,3,4,5,6".to_owned(), Some(monday))
