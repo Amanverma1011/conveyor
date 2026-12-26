@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::cursor::Cursor;
 use crate::error::{CoreError, Result};
 
 /// Input bounds. They live in one place so the API, the docs and the tests agree.
@@ -15,6 +16,8 @@ pub mod limits {
     pub const TIMEOUT_SECS_RANGE: std::ops::RangeInclusive<i32> = 1..=86_400;
     pub const DEFAULT_MAX_ATTEMPTS: i32 = 5;
     pub const DEFAULT_TIMEOUT_SECS: i32 = 300;
+    /// Most jobs in one batch enqueue.
+    pub const MAX_BATCH: usize = 500;
     pub const MAX_LIST_LIMIT: u32 = 500;
     /// Longest relative start delay, the range of the API's `delay_secs`.
     pub const MAX_DELAY_SECS: u64 = u32::MAX as u64;
@@ -172,13 +175,13 @@ impl EnqueueOutcome {
     }
 }
 
-/// Filter for listing jobs, newest first, with keyset pagination: pass the id of
-/// the last job you saw as `before` to get the next page.
+/// Filter for listing jobs, newest first, with keyset pagination: pass the last job
+/// you saw as `before` to get the next page.
 #[derive(Debug, Clone, Default)]
 pub struct ListFilter {
     pub queue: Option<String>,
     pub state: Option<JobState>,
-    pub before: Option<Uuid>,
+    pub before: Option<Cursor>,
     pub limit: u32,
 }
 

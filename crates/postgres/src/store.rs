@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::listener::NOTIFY_CHANNEL;
-use crate::{enqueue, jobs, lease, presence, schedules};
+use crate::{batch, enqueue, jobs, lease, presence, schedules};
 
 #[derive(Clone)]
 pub struct PgJobStore {
@@ -59,6 +59,10 @@ pub(crate) async fn notify(tx: &mut Transaction<'_, Postgres>, queue: &str) -> R
 impl JobStore for PgJobStore {
     async fn enqueue(&self, job: NewJob) -> Result<EnqueueOutcome> {
         enqueue::enqueue(&self.pool, job).await
+    }
+
+    async fn enqueue_batch(&self, jobs: Vec<NewJob>) -> Result<Vec<EnqueueOutcome>> {
+        batch::enqueue_batch(&self.pool, &jobs).await
     }
 
     async fn enqueue_many(&self, jobs: Vec<NewJob>) -> Result<u64> {

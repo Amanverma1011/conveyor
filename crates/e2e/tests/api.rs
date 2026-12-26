@@ -1,74 +1,15 @@
 //! The HTTP API against a real Postgres, driven in-process through the router.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use conveyor_api::{AppState, JobPage};
+use conveyor_api::JobPage;
 use conveyor_core::{JobStore, NewJob};
-use conveyor_postgres::PgJobStore;
-use http_body_util::BodyExt;
-use serde_json::{Value, json};
+use conveyor_e2e::http::{app, call};
+use conveyor_e2e::{LEASE, queue};
+use serde_json::json;
 use tower::ServiceExt;
-
-use conveyor_e2e::{LEASE, queue, store};
-
-const TOKEN: &str = "test-token";
-
-async fn app() -> (Router, Arc<PgJobStore>) {
-    let store = Arc::new(store().await);
-    let state = AppState {
-        store: Arc::clone(&store),
-        api_token: Some(TOKEN.into()),
-        render_metrics: None,
-        sockets: conveyor_api::ws::WorkerSockets::new(
-            conveyor_api::ws::WorkerSocketConfig::default(),
-            conveyor_runtime::CancellationToken::new(),
-        ),
-    };
-    (conveyor_api::router(state), store)
-}
-
-struct Reply {
-    status: StatusCode,
-    headers: axum::http::HeaderMap,
-    body: Value,
-}
-
-async fn call(
-    app: &Router,
-    method: &str,
-    uri: &str,
-    body: Option<Value>,
-    extra: &[(&str, &str)],
-) -> Reply {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-        .header(header::CONTENT_TYPE, "application/json");
-    for (name, value) in extra {
-        request = request.header(*name, *value);
-    }
-    let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
-    let response = app
-        .clone()
-        .oneshot(request.body(body).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let body = serde_json::from_slice(&bytes)
-        .unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into()));
-    Reply {
-        status,
-        headers,
-        body,
-    }
-}
 
 #[tokio::test]
 async fn enqueue_is_idempotent_over_http() {

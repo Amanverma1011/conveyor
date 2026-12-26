@@ -5,14 +5,14 @@ use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::rows::{InsertedRow, JobRow};
+use crate::rows::{InsertedRow, JobRow, job_columns};
 use crate::store::{db, notify, secs};
 
 /// A new job id. Version 7 ids start with a millisecond timestamp, so new rows
 /// land at the right edge of the primary key index instead of on random pages.
 /// The timestamp comes from the application clock but only orders the index; no
 /// decision is made from it (scheduling uses the database's `now()`).
-fn job_id() -> Uuid {
+pub(crate) fn job_id() -> Uuid {
     Uuid::now_v7()
 }
 
@@ -23,13 +23,13 @@ pub(crate) async fn insert_job(
     job: &NewJob,
 ) -> Result<Option<(Job, bool)>> {
     let row: Option<InsertedRow> = sqlx::query_as(
-        r"
+        concat!(r"
         --sql insert job
-        insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, idempotency_key)
-        values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, now() + make_interval(secs => $10::float8), now()), $9)
+        insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, idempotency_key, request_fingerprint)
+        values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, now() + make_interval(secs => $10::float8), now()), $9, $11)
         on conflict (queue, idempotency_key) where idempotency_key is not null do nothing
-        returning *, run_at <= now() as ready
-        ",
+        returning ", job_columns!(), r", run_at <= now() as ready
+        "),
     )
     .bind(job_id())
     .bind(&job.queue)
@@ -41,6 +41,7 @@ pub(crate) async fn insert_job(
     .bind(job.run_at)
     .bind(&job.idempotency_key)
     .bind(job.delay.map(secs))
+    .bind(stored_fingerprint(job))
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
@@ -48,34 +49,73 @@ pub(crate) async fn insert_job(
         .transpose()
 }
 
-pub(crate) async fn enqueue(pool: &PgPool, job: NewJob) -> Result<EnqueueOutcome> {
-    job.validate()?;
-    let mut tx = pool.begin().await.map_err(db)?;
+/// Only requests with an idempotency key are ever compared.
+pub(crate) fn stored_fingerprint(job: &NewJob) -> Option<String> {
+    job.idempotency_key.as_ref().map(|_| job.fingerprint())
+}
 
-    if let Some((created, ready)) = insert_job(&mut tx, &job).await? {
+pub(crate) async fn enqueue(pool: &PgPool, job: NewJob) -> Result<EnqueueOutcome> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    let outcome = enqueue_in(&mut tx, &job).await?;
+    tx.commit().await.map_err(db)?;
+    Ok(outcome)
+}
+
+/// Enqueues `job` in the caller's transaction, with the same validation and
+/// idempotency rules as [`conveyor_core::JobStore::enqueue`]. The job exists, and
+/// workers are woken, only if the transaction commits: this is how a service that
+/// shares the database makes a business write and its job atomic.
+///
+/// A service with a database of its own cannot use this; it must enqueue over HTTP
+/// with an idempotency key and retry until it gets an answer.
+pub async fn enqueue_in(
+    tx: &mut Transaction<'_, Postgres>,
+    job: &NewJob,
+) -> Result<EnqueueOutcome> {
+    job.validate()?;
+    if let Some((created, ready)) = insert_job(tx, job).await? {
         if ready {
-            notify(&mut tx, &created.queue).await?;
+            notify(tx, &created.queue).await?;
         }
-        tx.commit().await.map_err(db)?;
         return Ok(EnqueueOutcome::Created(created));
     }
 
     // the insert hit the idempotency index. If a concurrent insert of the same
     // key was in flight, Postgres made us wait for it to commit, so the winner
     // is visible to this next statement.
-    let existing: Option<JobRow> =
-        sqlx::query_as("select * from jobs where queue = $1 and idempotency_key = $2")
-            .bind(&job.queue)
-            .bind(&job.idempotency_key)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?;
-    tx.commit().await.map_err(db)?;
+    let existing: Option<JobRow> = sqlx::query_as(concat!(
+        "select ",
+        job_columns!(),
+        " from jobs where queue = $1 and idempotency_key = $2"
+    ))
+    .bind(&job.queue)
+    .bind(&job.idempotency_key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
     match existing {
-        Some(row) => Ok(EnqueueOutcome::Duplicate(row.try_into()?)),
+        Some(row) => duplicate(job, row),
         None => Err(CoreError::Conflict(
             "idempotency key is in use but its job disappeared; retry the request".into(),
         )),
+    }
+}
+
+/// The original job, if `job` really is a repeat of the request that made it. Rows
+/// from before migration 0005 have no fingerprint and match any request.
+pub(crate) fn duplicate(job: &NewJob, row: JobRow) -> Result<EnqueueOutcome> {
+    let same = row
+        .request_fingerprint
+        .as_ref()
+        .is_none_or(|stored| *stored == job.fingerprint());
+    if same {
+        Ok(EnqueueOutcome::Duplicate(row.try_into()?))
+    } else {
+        Err(CoreError::Conflict(format!(
+            "idempotency key `{}` was already used in queue `{}` for a different request",
+            job.idempotency_key.as_deref().unwrap_or_default(),
+            job.queue
+        )))
     }
 }
 

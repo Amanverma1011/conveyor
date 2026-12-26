@@ -9,20 +9,19 @@ mod error;
 mod routes;
 pub mod ws;
 
-pub use dto::{EnqueueRequest, JobPage, JobView, ScheduleRequest};
+pub use dto::{BatchReply, BatchRequest, EnqueueRequest, JobPage, JobView, ScheduleRequest};
 pub use error::{ApiError, ApiResult};
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderName, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use conveyor_core::JobStore;
-use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
@@ -30,6 +29,8 @@ use tower_http::trace::TraceLayer;
 /// Largest request body accepted. Payloads are capped at 256 KiB by the domain;
 /// this leaves room for the envelope and rejects abuse before parsing.
 const MAX_BODY_BYTES: usize = 512 * 1024;
+/// Largest batch enqueue request.
+const MAX_BATCH_BODY_BYTES: usize = 8 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type RenderMetrics = Arc<dyn Fn() -> String + Send + Sync>;
@@ -63,6 +64,10 @@ pub fn router<S: JobStore>(state: AppState<S>) -> Router {
             "/jobs",
             post(routes::enqueue::<S>).get(routes::list_jobs::<S>),
         )
+        .route(
+            "/jobs/batch",
+            post(routes::enqueue_batch::<S>).layer(DefaultBodyLimit::max(MAX_BATCH_BODY_BYTES)),
+        )
         .route("/jobs/{id}", get(routes::get_job::<S>))
         .route("/jobs/{id}/cancel", post(routes::cancel_job::<S>))
         .route("/jobs/{id}/retry", post(routes::retry_job::<S>))
@@ -84,7 +89,7 @@ pub fn router<S: JobStore>(state: AppState<S>) -> Router {
         .route("/readyz", get(routes::readyz::<S>))
         .route("/metrics", get(routes::metrics::<S>))
         .with_state(state)
-        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,

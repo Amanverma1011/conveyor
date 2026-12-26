@@ -10,7 +10,7 @@ use conveyor_core::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::rows::{JobRow, into_jobs};
+use crate::rows::{JobRow, into_jobs, job_columns};
 use crate::store::{db, secs};
 
 /// Longest error message stored per attempt. Handlers can return huge errors (a
@@ -46,7 +46,7 @@ pub(crate) async fn claim(
     // SKIP LOCKED: concurrent claimers skip rows another transaction has locked
     // instead of queueing behind it, so N workers take N different batches in
     // parallel. The new lease token fences this attempt.
-    let rows: Vec<JobRow> = sqlx::query_as(
+    let rows: Vec<JobRow> = sqlx::query_as(concat!(
         r"
         --sql claim
         with next as (
@@ -68,9 +68,11 @@ pub(crate) async fn claim(
                started_at = now()
           from next
          where j.id = next.id
-        returning j.*
-        ",
-    )
+        returning ",
+        job_columns!("j."),
+        r"
+        "
+    ))
     .bind(queue)
     .bind(i64::from(limit))
     .bind(worker_id)

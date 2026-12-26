@@ -3,12 +3,15 @@ use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use conveyor_core::{CronSchedule, JobStore, ListFilter, QueueStats};
+use conveyor_core::{CronSchedule, Cursor, JobStore, ListFilter, QueueStats};
 use garde::Validate;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::dto::{EnqueueRequest, JobPage, JobView, ListQuery, ScheduleRequest};
+use crate::dto::{
+    BatchItem, BatchReply, BatchRequest, EnqueueRequest, JobPage, JobView, ListQuery,
+    ScheduleRequest,
+};
 use crate::error::{ApiError, ApiResult};
 
 const DEFAULT_PAGE: u32 = 50;
@@ -50,6 +53,28 @@ pub async fn enqueue<S: JobStore>(
     Ok(response)
 }
 
+pub async fn enqueue_batch<S: JobStore>(
+    State(state): State<AppState<S>>,
+    body: Result<Json<BatchRequest>, JsonRejection>,
+) -> ApiResult<Json<BatchReply>> {
+    let Json(request) = body?;
+    request.validate()?;
+    let jobs = request
+        .jobs
+        .into_iter()
+        .map(|job| job.into_new_job(None))
+        .collect::<ApiResult<Vec<_>>>()?;
+    let outcomes = state.store.enqueue_batch(jobs).await?;
+    let jobs = outcomes
+        .iter()
+        .map(|outcome| BatchItem {
+            id: outcome.job().id,
+            duplicate: outcome.is_duplicate(),
+        })
+        .collect();
+    Ok(Json(BatchReply { jobs }))
+}
+
 pub async fn get_job<S: JobStore>(
     State(state): State<AppState<S>>,
     id: Result<Path<Uuid>, PathRejection>,
@@ -67,22 +92,17 @@ pub async fn list_jobs<S: JobStore>(
     let filter = ListFilter {
         queue: query.queue,
         state: query.state,
-        before: query.before,
+        before: query.before.as_deref().map(str::parse).transpose()?,
         limit: query.limit.unwrap_or(DEFAULT_PAGE),
     };
     let limit = filter.effective_limit() as usize;
-    let jobs: Vec<JobView> = state
-        .store
-        .list(filter)
-        .await?
-        .into_iter()
-        .map(JobView::from)
-        .collect();
+    let jobs = state.store.list(filter).await?;
     let next_before = if jobs.len() == limit {
-        jobs.last().map(|j| j.id)
+        jobs.last().map(|job| Cursor::from(job).to_string())
     } else {
         None
     };
+    let jobs = jobs.into_iter().map(JobView::from).collect();
     Ok(Json(JobPage { jobs, next_before }))
 }
 

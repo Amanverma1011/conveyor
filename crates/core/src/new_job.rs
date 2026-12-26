@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::error::{CoreError, Result};
+use crate::fingerprint;
 use crate::job::limits;
 
 /// A request to enqueue a job. Build it with [`NewJob::new`] and the setters, then
@@ -106,6 +107,12 @@ impl NewJob {
             validate_idempotency_key(key)?;
         }
         validate_payload(&self.payload)
+    }
+
+    /// Hash of the request, stored next to its idempotency key. A second request with
+    /// the same key must have the same fingerprint.
+    pub fn fingerprint(&self) -> String {
+        fingerprint::of(self)
     }
 
     fn validate_start(&self) -> Result<()> {

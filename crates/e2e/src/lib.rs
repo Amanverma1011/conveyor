@@ -1,6 +1,7 @@
 //! Shared helpers for the integration tests in `tests/`: a migrated store on
 //! `TEST_DATABASE_URL`, isolated queue names, and a worker harness.
 
+pub mod http;
 pub mod sockets;
 
 use std::sync::Arc;
@@ -16,11 +17,37 @@ use uuid::Uuid;
 /// by using a fresh random queue name each, so they can run in parallel on one
 /// database.
 pub async fn store() -> PgJobStore {
-    let url = std::env::var("TEST_DATABASE_URL").expect(
+    connect(database_url(), 10).await
+}
+
+/// A store in a schema of its own on a single connection, for tests that change the
+/// schema or look at every row.
+pub async fn private_store() -> PgJobStore {
+    let schema = format!("private_{}", Uuid::new_v4().simple());
+    let shared = store().await;
+    // the name is generated above, never input
+    sqlx::query(sqlx::AssertSqlSafe(format!("create schema {schema}")))
+        .execute(shared.pool())
+        .await
+        .expect("create a private schema");
+    let url = database_url();
+    let separator = if url.contains('?') { '&' } else { '?' };
+    connect(
+        format!("{url}{separator}options=-csearch_path%3D{schema}"),
+        1,
+    )
+    .await
+}
+
+fn database_url() -> String {
+    std::env::var("TEST_DATABASE_URL").expect(
         "set TEST_DATABASE_URL, e.g. postgres://postgres:postgres@localhost:5432/conveyor_test (see docs/SETUP.md)",
-    );
+    )
+}
+
+async fn connect(url: String, max_connections: u32) -> PgJobStore {
     let pool = conveyor_postgres::connect(&PoolConfig {
-        max_connections: 10,
+        max_connections,
         ..PoolConfig::new(url)
     })
     .await

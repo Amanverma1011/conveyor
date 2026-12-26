@@ -8,7 +8,9 @@
 mod cron_dow;
 mod cron_eval;
 mod cron_schedule;
+mod cursor;
 mod error;
+mod fingerprint;
 mod job;
 mod new_job;
 mod presence;
@@ -19,6 +21,7 @@ mod store;
 pub use cron_schedule::{
     CronSchedule, NewCronSchedule, next_fire_after, normalize_cron_expr, same_fire_times,
 };
+pub use cursor::Cursor;
 pub use error::{CoreError, Result};
 pub use job::{EnqueueOutcome, Job, JobState, Lease, ListFilter, limits};
 pub use new_job::{NewJob, validate_queue_name};

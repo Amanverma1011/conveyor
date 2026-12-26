@@ -20,11 +20,19 @@ use crate::stats::{QueueGauges, QueueStats};
 /// * `heartbeat`, `complete` and `fail` succeed only for the current lease token and
 ///   return [`crate::CoreError::LeaseLost`] otherwise.
 /// * `enqueue` with an idempotency key already used in that queue returns the
-///   existing job as [`EnqueueOutcome::Duplicate`].
+///   existing job as [`EnqueueOutcome::Duplicate`] if the request is the same, and
+///   [`crate::CoreError::Conflict`] if it is not.
 /// * `enqueue_due_cron` creates at most one job per schedule tick, even when called
 ///   concurrently from many replicas.
 pub trait JobStore: Send + Sync + 'static {
     fn enqueue(&self, job: NewJob) -> impl Future<Output = Result<EnqueueOutcome>> + Send;
+
+    /// Enqueues up to [`crate::limits::MAX_BATCH`] jobs, all or none, and returns one
+    /// outcome per job in the same order. Each job may have its own idempotency key.
+    fn enqueue_batch(
+        &self,
+        jobs: Vec<NewJob>,
+    ) -> impl Future<Output = Result<Vec<EnqueueOutcome>>> + Send;
 
     /// Bulk insert for high-volume producers. No idempotency keys.
     fn enqueue_many(&self, jobs: Vec<NewJob>) -> impl Future<Output = Result<u64>> + Send;

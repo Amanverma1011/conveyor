@@ -5,6 +5,7 @@
 //! partial unique index makes enqueue idempotent, and `LISTEN`/`NOTIFY` wakes idle
 //! workers without polling. No Redis, no `ZooKeeper`, no leader election.
 
+mod batch;
 mod enqueue;
 mod jobs;
 mod lease;
@@ -16,6 +17,7 @@ mod schedules;
 mod stats;
 mod store;
 
+pub use enqueue::enqueue_in;
 pub use listener::{NOTIFY_CHANNEL, spawn_wakeup_listener};
 pub use store::PgJobStore;
 

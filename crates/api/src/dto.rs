@@ -73,6 +73,27 @@ impl EnqueueRequest {
     }
 }
 
+/// Several jobs in one request, enqueued all or none.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct BatchRequest {
+    #[garde(length(min = 1, max = limits::MAX_BATCH), dive)]
+    pub jobs: Vec<EnqueueRequest>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BatchReply {
+    /// One entry per requested job, in the same order.
+    pub jobs: Vec<BatchItem>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BatchItem {
+    pub id: Uuid,
+    /// `true` if the idempotency key had already created this job.
+    pub duplicate: bool,
+}
+
 /// A job as the API shows it.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct JobView {
@@ -131,8 +152,9 @@ pub struct ListQuery {
     pub queue: Option<String>,
     #[garde(skip)]
     pub state: Option<JobState>,
-    #[garde(skip)]
-    pub before: Option<Uuid>,
+    /// `next_before` from the previous page.
+    #[garde(length(bytes, min = 1, max = 64))]
+    pub before: Option<String>,
     /// Clamped to `1..=MAX_LIST_LIMIT`, not rejected.
     #[garde(skip)]
     pub limit: Option<u32>,
@@ -142,7 +164,7 @@ pub struct ListQuery {
 pub struct JobPage {
     pub jobs: Vec<JobView>,
     /// Pass as `before` to fetch the next page. Absent on the last page.
-    pub next_before: Option<Uuid>,
+    pub next_before: Option<String>,
 }
 
 /// Longest cron expression accepted; real ones are a few dozen bytes.

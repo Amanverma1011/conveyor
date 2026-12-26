@@ -5,7 +5,59 @@ use conveyor_core::{CoreError, CronSchedule, Job};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-#[derive(sqlx::FromRow)]
+/// The columns of [`JobRow`], optionally qualified (`job_columns!("j.")`). Queries name
+/// them instead of using `*`: a migration that adds a column would change the result
+/// of `*`, and Postgres then rejects the statements that running replicas prepared.
+macro_rules! job_columns {
+    () => {
+        job_columns!("")
+    };
+    ($t:literal) => {
+        concat!(
+            $t,
+            "id, ",
+            $t,
+            "queue, ",
+            $t,
+            "kind, ",
+            $t,
+            "payload, ",
+            $t,
+            "state, ",
+            $t,
+            "priority, ",
+            $t,
+            "attempt, ",
+            $t,
+            "max_attempts, ",
+            $t,
+            "run_at, ",
+            $t,
+            "timeout_secs, ",
+            $t,
+            "idempotency_key, ",
+            $t,
+            "lease_token, ",
+            $t,
+            "lease_expires_at, ",
+            $t,
+            "locked_by, ",
+            $t,
+            "last_error, ",
+            $t,
+            "created_at, ",
+            $t,
+            "started_at, ",
+            $t,
+            "finished_at, ",
+            $t,
+            "request_fingerprint",
+        )
+    };
+}
+pub(crate) use job_columns;
+
+#[derive(Clone, sqlx::FromRow)]
 pub(crate) struct JobRow {
     id: Uuid,
     queue: String,
@@ -25,6 +77,15 @@ pub(crate) struct JobRow {
     created_at: OffsetDateTime,
     started_at: Option<OffsetDateTime>,
     finished_at: Option<OffsetDateTime>,
+    pub(crate) request_fingerprint: Option<String>,
+}
+
+impl JobRow {
+    /// Queue and idempotency key, which identify a repeated request.
+    pub(crate) fn key(&self) -> Option<(String, String)> {
+        let key = self.idempotency_key.clone()?;
+        Some((self.queue.clone(), key))
+    }
 }
 
 impl TryFrom<JobRow> for Job {
