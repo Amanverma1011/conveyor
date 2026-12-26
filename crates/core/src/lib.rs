@@ -8,6 +8,7 @@
 mod cron_dow;
 mod cron_eval;
 mod cron_schedule;
+mod cron_zone;
 mod cursor;
 mod error;
 mod fingerprint;

@@ -65,7 +65,7 @@ fn reread(typed: &str, now: OffsetDateTime) -> Result<(String, Option<OffsetDate
     let next = if same_fire_times(typed, &cron)? {
         None
     } else {
-        Some(next_fire_after(&cron, now)?)
+        Some(next_fire_after(&cron, "UTC", now)?)
     };
     Ok((cron, next))
 }

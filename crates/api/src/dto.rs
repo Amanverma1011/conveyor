@@ -186,6 +186,15 @@ pub struct ScheduleRequest {
     pub payload: serde_json::Value,
     #[garde(length(bytes, min = 1, max = MAX_CRON_LEN))]
     pub cron: String,
+    /// IANA name; UTC if absent.
+    #[garde(length(bytes, min = 1, max = 64))]
+    pub timezone: Option<String>,
+    #[garde(range(min = *limits::PRIORITY_RANGE.start(), max = *limits::PRIORITY_RANGE.end()))]
+    pub priority: Option<i16>,
+    #[garde(range(min = *limits::MAX_ATTEMPTS_RANGE.start(), max = *limits::MAX_ATTEMPTS_RANGE.end()))]
+    pub max_attempts: Option<i32>,
+    #[garde(range(min = *limits::TIMEOUT_SECS_RANGE.start(), max = *limits::TIMEOUT_SECS_RANGE.end()))]
+    pub timeout_secs: Option<i32>,
     #[serde(default = "enabled_default")]
     #[garde(skip)]
     pub enabled: bool,
@@ -202,13 +211,14 @@ impl ScheduleRequest {
         } else {
             self.payload
         };
+        let defaults = NewCronSchedule::new(name, self.queue, self.kind, payload, self.cron);
         NewCronSchedule {
-            name,
-            queue: self.queue,
-            kind: self.kind,
-            payload,
-            cron: self.cron,
+            timezone: self.timezone.unwrap_or(defaults.timezone),
+            priority: self.priority.unwrap_or(defaults.priority),
+            max_attempts: self.max_attempts.unwrap_or(defaults.max_attempts),
+            timeout_secs: self.timeout_secs.unwrap_or(defaults.timeout_secs),
             enabled: self.enabled,
+            ..defaults
         }
     }
 }

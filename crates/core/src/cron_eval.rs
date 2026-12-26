@@ -12,9 +12,28 @@ use time::{Date, Duration, PrimitiveDateTime, Time};
 use crate::error::{CoreError, Result};
 
 const MONTHS: [&str; 12] = [
-    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
 ];
-const DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const DAYS: [&str; 7] = [
+    "sunday",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+];
 
 /// Days searched before an expression counts as never firing. The rarest valid one,
 /// 29 February on a given weekday, recurs within 40 years.
@@ -72,6 +91,10 @@ impl CronExpr {
             from = Time::MIDNIGHT;
         }
         None
+    }
+
+    pub(crate) fn runs_every_hour(&self) -> bool {
+        (0..24).all(|hour| self.hours.contains(hour))
     }
 
     /// Day of month and day of week must both match, not either one as in Vixie cron.
@@ -172,34 +195,12 @@ fn parse_field(
     Ok(set)
 }
 
-/// `jan`, `January`, `MON`: a name is recognized by its first three letters and must
-/// be that prefix or the full word.
+/// `jan`, `January`, `MON`: the full name or its first three letters, in any case.
 fn named(token: &str, names: &[&str], first: u8) -> Option<u8> {
-    const FULL: [&str; 19] = [
-        "january",
-        "february",
-        "march",
-        "april",
-        "may",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-        "sunday",
-        "monday",
-        "tuesday",
-        "wednesday",
-        "thursday",
-        "friday",
-        "saturday",
-    ];
     let token = token.to_ascii_lowercase();
-    let index = names.iter().position(|short| {
-        token == *short || (token.starts_with(short) && FULL.contains(&token.as_str()))
-    })?;
+    let index = names
+        .iter()
+        .position(|name| token == *name || token == name[..3])?;
     Some(first + u8::try_from(index).ok()?)
 }
 

@@ -9,17 +9,16 @@ use serde_json::json;
 use time::{OffsetDateTime, Weekday};
 use uuid::Uuid;
 
-use conveyor_e2e::{futures_join, make_schedule_due, queue, store};
+use conveyor_e2e::{LEASE, futures_join, make_schedule_due, queue, store};
 
 fn schedule(cron: &str) -> NewCronSchedule {
-    NewCronSchedule {
-        name: format!("sched-{}", Uuid::new_v4().simple()),
-        queue: queue(),
-        kind: "report.build".into(),
-        payload: json!({}),
-        cron: cron.into(),
-        enabled: true,
-    }
+    NewCronSchedule::new(
+        format!("sched-{}", Uuid::new_v4().simple()),
+        queue(),
+        "report.build",
+        json!({}),
+        cron,
+    )
 }
 
 /// Runs the scheduler until `queue` has a job and returns how many it has. Tests
@@ -211,14 +210,13 @@ async fn cron_tick_fires_exactly_once_across_concurrent_schedulers() {
     let q = queue();
     let name = format!("nightly-{}", uuid::Uuid::new_v4().simple());
     store
-        .upsert_schedule(NewCronSchedule {
-            name: name.clone(),
-            queue: q.clone(),
-            kind: "report.build".into(),
-            payload: json!({}),
-            cron: "0 2 * * *".into(),
-            enabled: true,
-        })
+        .upsert_schedule(NewCronSchedule::new(
+            &name,
+            &q,
+            "report.build",
+            json!({}),
+            "0 2 * * *",
+        ))
         .await
         .unwrap();
     make_schedule_due(&store, &name).await;
@@ -247,4 +245,51 @@ async fn cron_tick_fires_exactly_once_across_concurrent_schedulers() {
         "schedule advanced to its next tick"
     );
     store.delete_schedule(&name).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_schedule_passes_its_options_to_the_job_and_uses_its_timezone() {
+    let store = store().await;
+    let new = NewCronSchedule {
+        timezone: "Asia/Kolkata".into(),
+        priority: 7,
+        max_attempts: 2,
+        timeout_secs: 60,
+        ..schedule("0 9 * * *")
+    };
+    let saved = store.upsert_schedule(new.clone()).await.unwrap();
+    assert_eq!(saved.timezone, "Asia/Kolkata");
+    assert_eq!(saved.next_run_at.to_hms(), (3, 30, 0), "09:00 in India");
+
+    // the same time of day in another zone is another tick
+    let moved = NewCronSchedule {
+        timezone: "UTC".into(),
+        ..new.clone()
+    };
+    let moved = store.upsert_schedule(moved).await.unwrap();
+    assert_eq!(moved.next_run_at.to_hms(), (9, 0, 0));
+
+    sqlx::query(
+        "update cron_schedules set next_run_at = now() - interval '1 second' where name = $1",
+    )
+    .bind(&new.name)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let job = loop {
+        store.enqueue_due_cron(100).await.unwrap();
+        if let Some(job) = store.claim(&new.queue, "w", 1, LEASE).await.unwrap().pop() {
+            break job;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the schedule never fired"
+        );
+    };
+    assert_eq!(
+        (job.priority, job.max_attempts, job.timeout_secs),
+        (7, 2, 60)
+    );
+    store.delete_schedule(&new.name).await.unwrap();
 }

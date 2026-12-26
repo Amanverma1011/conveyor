@@ -19,13 +19,16 @@ pub(crate) async fn fire_schedule(
     // idempotency key derived from the tick, in case a tick is ever retried.
     let tick = schedule.next_run_at;
     let job = NewJob::new(&schedule.queue, &schedule.kind, schedule.payload.clone())
+        .priority(schedule.priority)
+        .max_attempts(schedule.max_attempts)
+        .timeout_secs(schedule.timeout_secs)
         .idempotency_key(format!("cron:{}:{}", schedule.name, tick.unix_timestamp()));
     let fired = insert_job(tx, &job).await?.is_some();
     if fired {
         notify(tx, &schedule.queue).await?;
     }
     // missed ticks (all replicas down for an hour) fire once, not 60 times.
-    let next = next_fire_after(&schedule.cron, tick.max(now))?;
+    let next = next_fire_after(&schedule.cron, &schedule.timezone, tick.max(now))?;
     sqlx::query(
         "update cron_schedules set next_run_at = $2, last_enqueued_at = now() where name = $1",
     )
@@ -43,23 +46,26 @@ pub(crate) async fn upsert_schedule(
 ) -> Result<CronSchedule> {
     let expr = schedule.validate()?;
     let mut tx = pool.begin().await.map_err(db)?;
-    let next_run_at = next_fire_after(&expr, db_now(&mut tx).await?)?;
+    let next_run_at = next_fire_after(&expr, &schedule.timezone, db_now(&mut tx).await?)?;
     let row: ScheduleRow = sqlx::query_as(
         r"
         --sql upsert schedule
-        insert into cron_schedules (name, queue, kind, payload, cron, cron_source, enabled, next_run_at)
-        values ($1, $2, $3, $4, $5, $8, $6, $7)
+        insert into cron_schedules (name, queue, kind, payload, cron, cron_source, enabled, next_run_at, timezone, priority, max_attempts, timeout_secs)
+        values ($1, $2, $3, $4, $5, $8, $6, $7, $9, $10, $11, $12)
         on conflict (name) do update
            set queue = excluded.queue, kind = excluded.kind, payload = excluded.payload,
                cron = excluded.cron, cron_source = excluded.cron_source, enabled = excluded.enabled,
+               timezone = excluded.timezone, priority = excluded.priority,
+               max_attempts = excluded.max_attempts, timeout_secs = excluded.timeout_secs,
                -- an unchanged re-save (deploy scripts) keeps a due tick due
                next_run_at = case
                    when cron_schedules.cron = excluded.cron and cron_schedules.enabled = excluded.enabled
+                        and cron_schedules.timezone = excluded.timezone
                    then cron_schedules.next_run_at
                    else excluded.next_run_at
                end,
                updated_at = now()
-        returning name, queue, kind, payload, cron, cron_source, enabled, next_run_at, last_enqueued_at
+        returning name, queue, kind, payload, cron, cron_source, timezone, priority, max_attempts, timeout_secs, enabled, next_run_at, last_enqueued_at
         ",
     )
     .bind(&schedule.name)
@@ -70,6 +76,10 @@ pub(crate) async fn upsert_schedule(
     .bind(schedule.enabled)
     .bind(next_run_at)
     .bind(schedule.cron.trim())
+    .bind(&schedule.timezone)
+    .bind(schedule.priority)
+    .bind(schedule.max_attempts)
+    .bind(schedule.timeout_secs)
     .fetch_one(&mut *tx)
     .await
     .map_err(db)?;
@@ -79,7 +89,7 @@ pub(crate) async fn upsert_schedule(
 
 pub(crate) async fn list_schedules(pool: &PgPool) -> Result<Vec<CronSchedule>> {
     let rows: Vec<ScheduleRow> = sqlx::query_as(
-        "select name, queue, kind, payload, cron, cron_source, enabled, next_run_at, last_enqueued_at from cron_schedules order by name",
+        "select name, queue, kind, payload, cron, cron_source, timezone, priority, max_attempts, timeout_secs, enabled, next_run_at, last_enqueued_at from cron_schedules order by name",
     )
     .fetch_all(pool)
     .await
@@ -106,7 +116,7 @@ pub(crate) async fn enqueue_due_cron(pool: &PgPool, limit: u32) -> Result<u64> {
     let due: Vec<ScheduleRow> = sqlx::query_as(
         r"
         --sql enqueue due cron
-        select name, queue, kind, payload, cron, cron_source, enabled, next_run_at, last_enqueued_at
+        select name, queue, kind, payload, cron, cron_source, timezone, priority, max_attempts, timeout_secs, enabled, next_run_at, last_enqueued_at
         from cron_schedules
         where enabled and next_run_at <= now()
         order by next_run_at
