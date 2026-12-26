@@ -8,22 +8,22 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+conveyor-api.workspace = true
 conveyor-core.workspace = true
 conveyor-postgres.workspace = true
 conveyor-runtime.workspace = true
+axum.workspace = true
+futures-util.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+tokio-tungstenite = "0.30"
 uuid.workspace = true
 
 [dev-dependencies]
-conveyor-api.workspace = true
-axum.workspace = true
 chrono.workspace = true
 tower.workspace = true
 http-body-util = "0.1"
-futures-util.workspace = true
-tokio-tungstenite = "0.30"
 
 [lints]
 workspace = true

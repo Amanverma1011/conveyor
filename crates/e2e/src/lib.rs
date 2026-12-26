@@ -1,6 +1,8 @@
 //! Shared helpers for the integration tests in `tests/`: a migrated store on
 //! `TEST_DATABASE_URL`, isolated queue names, and a worker harness.
 
+pub mod sockets;
+
 use std::sync::Arc;
 use std::time::Duration;
 
