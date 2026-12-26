@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use conveyor_core::{JobStore, WorkerSession};
+use conveyor_core::{ClaimRequest, JobStore, WorkerSession, oldest_slots};
 use futures_util::StreamExt;
 use futures_util::stream::SplitStream;
 use tokio::sync::mpsc;
@@ -238,13 +238,14 @@ impl<S: JobStore> Session<'_, S> {
         let asked = Instant::now();
         let claimed = self
             .store
-            .claim_kinds(
-                &self.hello.queue,
-                &self.hello.worker_id,
-                free,
-                self.config.lease,
-                &self.hello.kinds,
-            )
+            .claim_with(ClaimRequest {
+                queue: &self.hello.queue,
+                worker_id: &self.hello.worker_id,
+                kinds: Some(&self.hello.kinds),
+                limit: free,
+                oldest: oldest_slots(free, self.config.oldest_share, rand::random()),
+                lease_for: self.config.lease,
+            })
             .await;
         let jobs = match claimed {
             Ok(jobs) => jobs,

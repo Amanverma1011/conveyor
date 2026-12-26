@@ -6,6 +6,7 @@
 //! workers without polling. No Redis, no `ZooKeeper`, no leader election.
 
 mod batch;
+mod claim;
 mod enqueue;
 mod jobs;
 mod lease;

@@ -46,6 +46,8 @@ pub struct WorkerSocketConfig {
     pub lease: Duration,
     /// How often an idle session with free credits looks for work.
     pub poll_interval: Duration,
+    /// Share of claimed jobs (0 to 1) taken oldest first whatever their priority.
+    pub oldest_share: f64,
     /// Most credits a worker may ask for.
     pub max_credits: u32,
     /// Frames queued for one worker before it counts as a slow consumer.
@@ -64,6 +66,7 @@ impl Default for WorkerSocketConfig {
             sweep_interval: Duration::from_millis(500),
             lease: Duration::from_secs(10),
             poll_interval: Duration::from_millis(250),
+            oldest_share: 0.1,
             max_credits: 256,
             outbound_buffer: 64,
             drain_grace: Duration::from_secs(20),

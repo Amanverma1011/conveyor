@@ -1,16 +1,16 @@
 use std::time::Duration;
 
 use conveyor_core::{
-    CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, Heartbeat, Job, JobStore, Lease,
-    ListFilter, NewCronSchedule, NewJob, QueueGauges, QueueStats, Result, RetryPolicy,
-    WorkerSession,
+    ClaimRequest, CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, Heartbeat, Job,
+    JobStore, Lease, ListFilter, NewCronSchedule, NewJob, QueueGauges, QueueStats, Result,
+    RetryPolicy, WorkerSession,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::listener::NOTIFY_CHANNEL;
-use crate::{batch, enqueue, jobs, lease, presence, schedules};
+use crate::{batch, claim, enqueue, jobs, lease, presence, schedules};
 
 #[derive(Clone)]
 pub struct PgJobStore {
@@ -78,25 +78,8 @@ impl JobStore for PgJobStore {
         jobs::list(&self.pool, filter).await
     }
 
-    async fn claim(
-        &self,
-        queue: &str,
-        worker_id: &str,
-        limit: u32,
-        lease_for: Duration,
-    ) -> Result<Vec<Job>> {
-        lease::claim(&self.pool, queue, worker_id, limit, lease_for, None).await
-    }
-
-    async fn claim_kinds(
-        &self,
-        queue: &str,
-        worker_id: &str,
-        limit: u32,
-        lease_for: Duration,
-        kinds: &[String],
-    ) -> Result<Vec<Job>> {
-        lease::claim(&self.pool, queue, worker_id, limit, lease_for, Some(kinds)).await
+    async fn claim_with<'a>(&'a self, request: ClaimRequest<'a>) -> Result<Vec<Job>> {
+        claim::claim(&self.pool, &request).await
     }
 
     async fn heartbeat(&self, lease: Lease, lease_for: Duration) -> Result<Heartbeat> {

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use conveyor_core::{CoreError, JobState, JobStore, NewJob};
+use conveyor_core::{ClaimRequest, CoreError, JobState, JobStore, NewJob};
 use conveyor_e2e::{LEASE, futures_join, queue, store};
 use serde_json::json;
 use time::OffsetDateTime;
@@ -195,10 +195,52 @@ async fn claim_kinds_leases_only_the_named_kinds() {
             .unwrap();
     }
     let kinds = vec!["email.send".to_owned()];
-    let claimed = store.claim_kinds(&q, "w", 10, LEASE, &kinds).await.unwrap();
+    let claimed = store
+        .claim_with(ClaimRequest {
+            kinds: Some(&kinds),
+            ..claim_of(&q, 10)
+        })
+        .await
+        .unwrap();
     assert_eq!(claimed.len(), 2);
     assert!(claimed.iter().all(|job| job.kind == "email.send"));
     let rest = store.claim(&q, "w", 10, LEASE).await.unwrap();
     assert_eq!(rest.len(), 1);
     assert_eq!(rest[0].kind, "pdf.render");
+}
+
+fn claim_of(queue: &str, limit: u32) -> ClaimRequest<'_> {
+    ClaimRequest {
+        queue,
+        worker_id: "w",
+        kinds: None,
+        limit,
+        oldest: 0,
+        lease_for: LEASE,
+    }
+}
+
+#[tokio::test]
+async fn reserved_slots_go_to_the_oldest_jobs_whatever_their_priority() {
+    let store = store().await;
+    let q = queue();
+    let low = NewJob::new(&q, "low", json!({})).priority(-50);
+    store.enqueue(low).await.unwrap();
+    for _ in 0..20 {
+        let urgent = NewJob::new(&q, "urgent", json!({})).priority(50);
+        store.enqueue(urgent).await.unwrap();
+    }
+    let strict = store.claim_with(claim_of(&q, 5)).await.unwrap();
+    assert!(strict.iter().all(|job| job.kind == "urgent"));
+
+    let fair = ClaimRequest {
+        oldest: 1,
+        ..claim_of(&q, 5)
+    };
+    let mixed = store.claim_with(fair.clone()).await.unwrap();
+    assert_eq!(mixed.len(), 5, "reserved slots count towards the limit");
+    assert_eq!(mixed.iter().filter(|job| job.kind == "low").count(), 1);
+
+    // with nothing old left, the reserved slot is not wasted
+    assert_eq!(store.claim_with(fair).await.unwrap().len(), 5);
 }

@@ -5,6 +5,7 @@
 //! unit tested without a database. Adapters (Postgres) implement the port; the
 //! runtime and the HTTP API depend only on the port.
 
+mod claim;
 mod cron_dow;
 mod cron_eval;
 mod cron_schedule;
@@ -19,6 +20,7 @@ mod retry;
 mod stats;
 mod store;
 
+pub use claim::{ClaimRequest, oldest_slots};
 pub use cron_schedule::{
     CronSchedule, NewCronSchedule, next_fire_after, normalize_cron_expr, same_fire_times,
 };

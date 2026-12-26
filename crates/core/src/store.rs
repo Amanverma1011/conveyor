@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
+use crate::claim::ClaimRequest;
 use crate::cron_schedule::{CronSchedule, NewCronSchedule};
 use crate::error::Result;
 use crate::job::{EnqueueOutcome, Heartbeat, Job, Lease, ListFilter};
@@ -41,30 +42,34 @@ pub trait JobStore: Send + Sync + 'static {
 
     fn list(&self, filter: ListFilter) -> impl Future<Output = Result<Vec<Job>>> + Send;
 
-    /// Atomically takes up to `limit` ready jobs from `queue`, highest priority and
-    /// oldest `run_at` first, and leases them to `worker_id` for `lease_for`.
+    /// Atomically takes ready jobs, highest priority and oldest `run_at` first except
+    /// for the slots reserved by [`ClaimRequest::oldest`], and leases them.
     ///
     /// The lease is how long a silent worker keeps the job, not how long the job
     /// may run: a short lease renewed by heartbeats lets a crashed worker's jobs be
     /// retried within seconds, while `timeout_secs` still bounds the run.
-    fn claim(
-        &self,
-        queue: &str,
-        worker_id: &str,
-        limit: u32,
-        lease_for: Duration,
-    ) -> impl Future<Output = Result<Vec<Job>>> + Send;
+    fn claim_with<'a>(
+        &'a self,
+        request: ClaimRequest<'a>,
+    ) -> impl Future<Output = Result<Vec<Job>>> + Send + 'a;
 
-    /// Like [`JobStore::claim`], but only jobs whose kind is in `kinds`. Workers use
-    /// this one, so a job is never leased to a worker that cannot run it.
-    fn claim_kinds(
-        &self,
-        queue: &str,
-        worker_id: &str,
+    /// [`JobStore::claim_with`] for any kind, strictly by priority.
+    fn claim<'a>(
+        &'a self,
+        queue: &'a str,
+        worker_id: &'a str,
         limit: u32,
         lease_for: Duration,
-        kinds: &[String],
-    ) -> impl Future<Output = Result<Vec<Job>>> + Send;
+    ) -> impl Future<Output = Result<Vec<Job>>> + Send + 'a {
+        self.claim_with(ClaimRequest {
+            queue,
+            worker_id,
+            kinds: None,
+            limit,
+            oldest: 0,
+            lease_for,
+        })
+    }
 
     /// Renews the lease to expire `lease_for` from now.
     fn heartbeat(

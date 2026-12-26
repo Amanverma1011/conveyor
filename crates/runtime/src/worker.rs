@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use conveyor_core::{CoreError, JobStore, RetryPolicy, Transport, WorkerSession};
+use conveyor_core::{
+    ClaimRequest, CoreError, JobStore, RetryPolicy, Transport, WorkerSession, oldest_slots,
+};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -25,6 +27,8 @@ pub struct WorkerConfig {
     pub concurrency: usize,
     /// Most jobs taken in one claim query.
     pub claim_batch: u32,
+    /// Share of claimed jobs (0 to 1) taken oldest first whatever their priority.
+    pub oldest_share: f64,
     /// How long a claimed job stays leased without a heartbeat. Heartbeats renew it
     /// every third of this, so a crashed worker's jobs are retried this long after
     /// the crash. Independent of each job's `timeout_secs`, which bounds the run.
@@ -49,6 +53,11 @@ impl WorkerConfig {
                 "worker lease must be at least {MIN_LEASE:?}"
             )));
         }
+        if !(0.0..=1.0).contains(&self.oldest_share) {
+            return Err(CoreError::validation(
+                "oldest_share must be between 0 and 1",
+            ));
+        }
         if self.claim_batch == 0 {
             return Err(CoreError::validation(
                 "worker claim batch must be at least 1",
@@ -63,6 +72,7 @@ impl WorkerConfig {
             worker_id: worker_id.into(),
             concurrency: 16,
             claim_batch: 16,
+            oldest_share: 0.1,
             lease: Duration::from_secs(10),
             poll_interval: Duration::from_secs(1),
             shutdown_grace: Duration::from_secs(25),
@@ -191,13 +201,14 @@ impl<S: JobStore> Worker<S> {
             u32::try_from(free).map_or(config.claim_batch, |free| free.min(config.claim_batch));
         match self
             .store
-            .claim_kinds(
-                &config.queue,
-                &config.worker_id,
-                want,
-                config.lease,
-                &self.kinds,
-            )
+            .claim_with(ClaimRequest {
+                queue: &config.queue,
+                worker_id: &config.worker_id,
+                kinds: Some(&self.kinds),
+                limit: want,
+                oldest: oldest_slots(want, config.oldest_share, rand::random()),
+                lease_for: config.lease,
+            })
             .await
         {
             Ok(jobs) => {

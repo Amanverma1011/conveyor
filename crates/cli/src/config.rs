@@ -174,6 +174,11 @@ pub struct WorkArgs {
     #[arg(long, env = "CONVEYOR_CLAIM_BATCH", default_value_t = 16)]
     pub claim_batch: u32,
 
+    /// Share of claimed jobs, in percent, taken oldest first whatever their priority,
+    /// so urgent jobs cannot starve the rest. 0 claims strictly by priority.
+    #[arg(long, env = "CONVEYOR_OLDEST_PERCENT", default_value_t = 10, value_parser = clap::value_parser!(u8).range(0..=100))]
+    pub oldest_percent: u8,
+
     /// How long a claimed job stays leased without a heartbeat: the delay before a
     /// crashed worker's jobs are retried. Heartbeats renew it every third.
     #[arg(long, env = "CONVEYOR_LEASE_SECS", default_value_t = 10)]

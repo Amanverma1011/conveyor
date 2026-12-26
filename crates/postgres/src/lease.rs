@@ -1,16 +1,15 @@
-//! The lease protocol: claim, heartbeat, complete, fail and reaping. Every
+//! The lease protocol after the claim: heartbeat, complete, fail and reaping. Every
 //! worker write is conditional on the lease token and `state = 'running'`.
 
 use std::time::Duration;
 
 use conveyor_core::{
-    CoreError, FailureKind, FailureOutcome, Heartbeat, Job, JobState, Lease, Result, RetryPolicy,
+    CoreError, FailureKind, FailureOutcome, Heartbeat, JobState, Lease, Result, RetryPolicy,
     decide_failure,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::rows::{JobRow, into_jobs, job_columns};
 use crate::store::{db, secs};
 
 /// Longest error message stored per attempt. Handlers can return huge errors (a
@@ -30,62 +29,6 @@ fn sanitize_error(message: &str) -> String {
         clean.truncate(end);
     }
     clean
-}
-
-pub(crate) async fn claim(
-    pool: &PgPool,
-    queue: &str,
-    worker_id: &str,
-    limit: u32,
-    lease_for: Duration,
-    kinds: Option<&[String]>,
-) -> Result<Vec<Job>> {
-    if limit == 0 {
-        return Ok(Vec::new());
-    }
-    // SKIP LOCKED: concurrent claimers skip rows another transaction has locked
-    // instead of queueing behind it, so N workers take N different batches in
-    // parallel. The new lease token fences this attempt.
-    let rows: Vec<JobRow> = sqlx::query_as(concat!(
-        r"
-        --sql claim
-        with next as (
-            select id from jobs
-            where queue = $1 and state = 'available' and run_at <= now()
-              -- the kind filter is applied to rows the claim index returns; kind
-              -- is not in the index, so a queue full of other kinds is skipped over
-              and ($5::text[] is null or kind = any($5))
-            order by priority desc, run_at, id
-            limit $2
-            for update skip locked
-        )
-        update jobs j
-           set state = 'running',
-               attempt = j.attempt + 1,
-               lease_token = gen_random_uuid(),
-               lease_expires_at = now() + make_interval(secs => $4),
-               locked_by = $3,
-               started_at = now(),
-               cancel_requested_at = null
-          from next
-         where j.id = next.id
-        returning ",
-        job_columns!("j."),
-        r"
-        "
-    ))
-    .bind(queue)
-    .bind(i64::from(limit))
-    .bind(worker_id)
-    .bind(secs(lease_for))
-    .bind(kinds)
-    .fetch_all(pool)
-    .await
-    .map_err(db)?;
-    let mut jobs = into_jobs(rows)?;
-    // UPDATE ... RETURNING does not keep the CTE's order.
-    jobs.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.run_at.cmp(&b.run_at)));
-    Ok(jobs)
 }
 
 pub(crate) async fn heartbeat(
