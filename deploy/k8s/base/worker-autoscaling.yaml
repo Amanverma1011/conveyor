@@ -3,7 +3,7 @@
 #
 # KEDA runs this query every pollingInterval and sets
 #   desired replicas = ceil(ready jobs / targetQueryValue)
-# The query hits the partial index jobs_claim_idx, so it stays cheap at any table size.
+# The query hits the partial index jobs_kind_priority_idx, so it stays cheap at any table size.
 # Requires KEDA (https://keda.sh) in the cluster; see docs/DEPLOY.md.
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject

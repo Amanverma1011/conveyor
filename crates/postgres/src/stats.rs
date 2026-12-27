@@ -1,6 +1,6 @@
 //! Queue depth queries. Each count is a separate subquery so each can use the
 //! index that covers it:
-//! * ready, scheduled, oldest ready: `jobs_claim_idx` (partial on `available`)
+//! * ready, scheduled, oldest ready: `jobs_kind_priority_idx` (partial on `available`)
 //! * running: `jobs_lease_idx` (partial on `running`, bounded by worker slots)
 //! * dead: `jobs_dead_queue_idx` (partial on `dead`, index-only)
 //! * succeeded, cancelled: `jobs_state_created_idx`, on request only
