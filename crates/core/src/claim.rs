@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use crate::job::Job;
+
 /// A claim request.
 #[derive(Debug, Clone)]
 pub struct ClaimRequest<'a> {
@@ -15,6 +17,16 @@ pub struct ClaimRequest<'a> {
     /// steady stream of urgent jobs cannot starve the rest.
     pub oldest: u32,
     pub lease_for: Duration,
+}
+
+/// What a claim got.
+#[derive(Debug, Clone, Default)]
+pub struct Claimed {
+    /// Leased to the worker, highest priority first.
+    pub jobs: Vec<Job>,
+    /// Set when jobs are ready but a rate or concurrency limit holds them back: claim
+    /// again after this long, or when one of the worker's own jobs ends.
+    pub retry_in: Option<Duration>,
 }
 
 /// How many of `limit` slots are reserved for the oldest jobs at `share` (0 to 1).

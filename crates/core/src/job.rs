@@ -19,6 +19,10 @@ pub mod limits {
     pub const DEFAULT_TIMEOUT_SECS: i32 = 300;
     /// Most jobs in one batch enqueue.
     pub const MAX_BATCH: usize = 500;
+    /// Range of a kind's `rate_per_sec`.
+    pub const RATE_RANGE: std::ops::RangeInclusive<f64> = 0.001..=100_000.0;
+    /// Largest `burst` and `max_running` of a kind.
+    pub const MAX_LIMIT: i32 = 1_000_000;
     pub const MAX_LIST_LIMIT: u32 = 500;
     /// Longest relative start delay, the range of the API's `delay_secs`.
     pub const MAX_DELAY_SECS: u64 = u32::MAX as u64;

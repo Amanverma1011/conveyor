@@ -5,7 +5,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::attempt::Attempt;
-use crate::claim::ClaimRequest;
+use crate::claim::{ClaimRequest, Claimed};
+use crate::controls::{KindLimit, PauseTarget, QueueControls};
 use crate::cron_schedule::{CronSchedule, NewCronSchedule};
 use crate::error::Result;
 use crate::group::{GroupChange, GroupStats};
@@ -20,6 +21,8 @@ use crate::stats::{QueueGauges, QueueStats};
 ///
 /// Contract every implementation must keep:
 /// * `claim` never hands the same attempt to two workers.
+/// * A claim that starts after `pause` or `set_kind_limit` returned respects it, and
+///   the limits hold over all workers together.
 /// * `heartbeat`, `complete`, `fail` and `finish_cancelled` succeed only for the current lease token and
 ///   return [`crate::CoreError::LeaseLost`] otherwise.
 /// * `enqueue` with an idempotency key already used in that queue returns the
@@ -57,7 +60,7 @@ pub trait JobStore: Send + Sync + 'static {
     fn claim_with<'a>(
         &'a self,
         request: ClaimRequest<'a>,
-    ) -> impl Future<Output = Result<Vec<Job>>> + Send + 'a;
+    ) -> impl Future<Output = Result<Claimed>> + Send + 'a;
 
     /// [`JobStore::claim_with`] for any kind, strictly by priority.
     fn claim<'a>(
@@ -67,14 +70,19 @@ pub trait JobStore: Send + Sync + 'static {
         limit: u32,
         lease_for: Duration,
     ) -> impl Future<Output = Result<Vec<Job>>> + Send + 'a {
-        self.claim_with(ClaimRequest {
-            queue,
-            worker_id,
-            kinds: None,
-            limit,
-            oldest: 0,
-            lease_for,
-        })
+        async move {
+            let claimed = self
+                .claim_with(ClaimRequest {
+                    queue,
+                    worker_id,
+                    kinds: None,
+                    limit,
+                    oldest: 0,
+                    lease_for,
+                })
+                .await?;
+            Ok(claimed.jobs)
+        }
     }
 
     /// Renews the lease to expire `lease_for` from now.
@@ -123,6 +131,28 @@ pub trait JobStore: Send + Sync + 'static {
         queue: &str,
         group: &str,
     ) -> impl Future<Output = Result<GroupChange>> + Send;
+
+    /// Stops claims of a queue, a kind or a group. Running jobs go on.
+    fn pause(&self, queue: &str, target: &PauseTarget) -> impl Future<Output = Result<()>> + Send;
+
+    fn resume(&self, queue: &str, target: &PauseTarget) -> impl Future<Output = Result<()>> + Send;
+
+    /// Housekeeping for pauses: moves up to `limit` jobs of paused groups out of the way
+    /// of claims, and jobs of resumed groups back. Pauses hold without it; it only keeps
+    /// claims fast. Returns how many jobs moved.
+    fn settle_pauses(&self, limit: u32) -> impl Future<Output = Result<u64>> + Send;
+
+    /// Creates or replaces the limits of a kind, and returns them with defaults filled
+    /// in.
+    fn set_kind_limit(
+        &self,
+        queue: &str,
+        limit: KindLimit,
+    ) -> impl Future<Output = Result<KindLimit>> + Send;
+
+    fn clear_kind_limit(&self, queue: &str, kind: &str) -> impl Future<Output = Result<()>> + Send;
+
+    fn controls(&self, queue: &str) -> impl Future<Output = Result<QueueControls>> + Send;
 
     /// Takes back up to `limit` running jobs whose lease expired (crashed or stuck
     /// workers) and retries or buries them according to `policy`.

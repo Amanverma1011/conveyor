@@ -152,7 +152,7 @@ fn in_range<T: PartialOrd + Debug>(name: &str, value: &T, range: &RangeInclusive
     }
 }
 
-fn validate_kind(kind: &str) -> Result<()> {
+pub(crate) fn validate_kind(kind: &str) -> Result<()> {
     if kind.is_empty() || kind.len() > limits::MAX_KIND_LEN {
         return Err(CoreError::validation(format!(
             "kind must be 1..={} bytes",

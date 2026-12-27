@@ -32,7 +32,8 @@ async fn kinds_are_merged_by_priority_then_age() {
         let jobs = store
             .claim_with(request(&q, &kinds, limit, 0))
             .await
-            .unwrap();
+            .unwrap()
+            .jobs;
         seen.extend(jobs.into_iter().map(|j| (j.kind, j.priority)));
     }
     let expected = [("c", 9), ("a", 7), ("b", 5), ("a", 0), ("b", 0)];
@@ -55,12 +56,20 @@ async fn concurrent_claims_of_many_kinds_take_every_job_once() {
         tokio::spawn(async move {
             let mut seen = Vec::new();
             loop {
-                let jobs = store.claim_with(request(&q, &kinds, 16, 2)).await.unwrap();
+                let jobs = store
+                    .claim_with(request(&q, &kinds, 16, 2))
+                    .await
+                    .unwrap()
+                    .jobs;
                 assert!(jobs.len() <= 16);
                 if jobs.is_empty() {
                     return seen;
                 }
-                seen.extend(jobs.into_iter().map(|job| job.id));
+                for job in jobs {
+                    // left leased, they would keep every other test's reaper busy
+                    store.complete(job.lease().unwrap()).await.unwrap();
+                    seen.push(job.id);
+                }
             }
         })
     });

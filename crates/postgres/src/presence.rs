@@ -60,7 +60,7 @@ pub(crate) async fn unclaimed(pool: &PgPool, queue: &str) -> Result<i64> {
         r"
         --sql unclaimed jobs
         select count(*) from jobs
-        where queue = $1 and state = 'available' and run_at <= now()
+        where queue = $1 and state = 'available' and not parked and run_at <= now()
           and kind <> all (array(
               select distinct unnest(kinds) from worker_sessions
               where queue = $1 and last_seen_at > now() - make_interval(secs => $2)

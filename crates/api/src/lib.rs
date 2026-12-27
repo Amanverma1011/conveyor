@@ -70,18 +70,7 @@ pub fn router<S: JobStore>(state: AppState<S>) -> Router {
         .route("/jobs/{id}/cancel", post(routes::cancel_job::<S>))
         .route("/jobs/{id}/retry", post(routes::retry_job::<S>))
         .route("/queues/{queue}/stats", get(routes::queue_stats::<S>))
-        .route(
-            "/queues/{queue}/groups/{group}/stats",
-            get(controls::group_stats::<S>),
-        )
-        .route(
-            "/queues/{queue}/groups/{group}/cancel",
-            post(controls::cancel_group::<S>),
-        )
-        .route(
-            "/queues/{queue}/groups/{group}/retry",
-            post(controls::retry_group::<S>),
-        )
+        .nest("/queues/{queue}", controls::routes::<S>())
         .route("/schedules", get(routes::list_schedules::<S>))
         .route("/workers/connect", get(ws::connect::<S>))
         .route(

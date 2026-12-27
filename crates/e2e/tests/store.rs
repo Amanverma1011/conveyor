@@ -201,7 +201,8 @@ async fn claim_kinds_leases_only_the_named_kinds() {
             ..claim_of(&q, 10)
         })
         .await
-        .unwrap();
+        .unwrap()
+        .jobs;
     assert_eq!(claimed.len(), 2);
     assert!(claimed.iter().all(|job| job.kind == "email.send"));
     let rest = store.claim(&q, "w", 10, LEASE).await.unwrap();
@@ -230,17 +231,17 @@ async fn reserved_slots_go_to_the_oldest_jobs_whatever_their_priority() {
         let urgent = NewJob::new(&q, "urgent", json!({})).priority(50);
         store.enqueue(urgent).await.unwrap();
     }
-    let strict = store.claim_with(claim_of(&q, 5)).await.unwrap();
+    let strict = store.claim_with(claim_of(&q, 5)).await.unwrap().jobs;
     assert!(strict.iter().all(|job| job.kind == "urgent"));
 
     let fair = ClaimRequest {
         oldest: 1,
         ..claim_of(&q, 5)
     };
-    let mixed = store.claim_with(fair.clone()).await.unwrap();
+    let mixed = store.claim_with(fair.clone()).await.unwrap().jobs;
     assert_eq!(mixed.len(), 5, "reserved slots count towards the limit");
     assert_eq!(mixed.iter().filter(|job| job.kind == "low").count(), 1);
 
     // with nothing old left, the reserved slot is not wasted
-    assert_eq!(store.claim_with(fair).await.unwrap().len(), 5);
+    assert_eq!(store.claim_with(fair).await.unwrap().jobs.len(), 5);
 }

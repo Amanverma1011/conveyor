@@ -10,6 +10,8 @@ pub struct QueueGauges {
     pub queue: String,
     /// Jobs that could run right now but have no worker yet: what autoscalers watch.
     pub ready: i64,
+    /// Jobs that are due but held back by a pause. Not part of `ready`.
+    pub paused: i64,
     pub scheduled: i64,
     pub running: i64,
     pub dead: i64,
@@ -24,6 +26,9 @@ pub struct QueueGauges {
 pub struct QueueStats {
     pub queue: String,
     pub ready: i64,
+    /// Due but held back by a pause. Not part of `ready`.
+    #[serde(default)]
+    pub paused: i64,
     pub scheduled: i64,
     pub running: i64,
     pub succeeded: i64,

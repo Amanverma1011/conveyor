@@ -92,7 +92,7 @@ pub(crate) async fn retry(pool: &PgPool, queue: &str, group: &str) -> Result<Gro
         --sql retry group
         update jobs
            set state = 'available', attempt = 0, run_at = now(), finished_at = null,
-               cancel_requested_at = null
+               cancel_requested_at = null, parked = false
          where id in (
             select id from jobs
             where queue = $1 and group_key = $2 and state = 'dead'

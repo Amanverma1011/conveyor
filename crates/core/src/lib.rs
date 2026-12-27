@@ -7,6 +7,7 @@
 
 mod attempt;
 mod claim;
+mod controls;
 mod cron_dow;
 mod cron_eval;
 mod cron_schedule;
@@ -23,7 +24,8 @@ mod stats;
 mod store;
 
 pub use attempt::{Attempt, AttemptOutcome};
-pub use claim::{ClaimRequest, oldest_slots};
+pub use claim::{ClaimRequest, Claimed, oldest_slots};
+pub use controls::{Bucket, KindLimit, PauseTarget, QueueControls, validate_pause};
 pub use cron_schedule::{
     CronSchedule, NewCronSchedule, next_fire_after, normalize_cron_expr, same_fire_times,
 };

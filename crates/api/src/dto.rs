@@ -2,7 +2,7 @@
 //! wire format can stay stable while the domain evolves, and so internal fields
 //! (the lease token) can never leak by accident.
 
-use conveyor_core::{Attempt, Job, JobState, NewCronSchedule, NewJob, limits};
+use conveyor_core::{Attempt, Job, JobState, KindLimit, NewCronSchedule, NewJob, limits};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -152,6 +152,29 @@ impl From<Job> for JobView {
             started_at: job.started_at,
             finished_at: job.finished_at,
             cancel_requested_at: job.cancel_requested_at,
+        }
+    }
+}
+
+/// Limits of one kind. At least one of `rate_per_sec` and `max_running` is needed.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct LimitRequest {
+    #[garde(range(min = *limits::RATE_RANGE.start(), max = *limits::RATE_RANGE.end()))]
+    pub rate_per_sec: Option<f64>,
+    #[garde(range(min = 1, max = limits::MAX_LIMIT))]
+    pub burst: Option<i32>,
+    #[garde(range(min = 1, max = limits::MAX_LIMIT))]
+    pub max_running: Option<i32>,
+}
+
+impl LimitRequest {
+    pub fn into_limit(self, kind: String) -> KindLimit {
+        KindLimit {
+            kind,
+            rate_per_sec: self.rate_per_sec,
+            burst: self.burst,
+            max_running: self.max_running,
         }
     }
 }

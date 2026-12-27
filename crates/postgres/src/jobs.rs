@@ -11,33 +11,46 @@ use uuid::Uuid;
 use crate::rows::{JobRow, into_jobs, job_columns};
 use crate::store::{db, notify, secs};
 
-/// Deletes up to `limit` jobs in `states` that finished more than `older_than` ago.
-/// Batched so one purge never holds a huge lock set or bloats WAL in one go.
-pub(crate) async fn purge(
-    pool: &PgPool,
-    states: &[&str],
-    older_than: Duration,
-    limit: u32,
-) -> Result<u64> {
-    let deleted = sqlx::query(
-        r"
+// The states are literals: with a parameter, a generic plan cannot tell that the partial
+// index on finished jobs applies.
+macro_rules! purge_sql {
+    ($states:literal) => {
+        concat!(
+            r"
         --sql purge finished jobs
         delete from jobs where id in (
             select id from jobs
-            where state = any($1) and finished_at < now() - make_interval(secs => $2)
+            where state in (",
+            $states,
+            r") and finished_at < now() - make_interval(secs => $1)
             order by finished_at
-            limit $3
+            limit $2
             for update skip locked
         )
-        ",
-    )
-    .bind(states)
-    .bind(secs(older_than))
-    .bind(i64::from(limit))
-    .execute(pool)
-    .await
-    .map_err(db)?
-    .rows_affected();
+        "
+        )
+    };
+}
+
+pub(crate) const PURGE_DONE: &str = purge_sql!("'succeeded', 'cancelled'");
+pub(crate) const PURGE_DEAD: &str = purge_sql!("'dead'");
+
+/// Deletes up to `limit` jobs that finished more than `older_than` ago, with one of the
+/// `PURGE` statements. Batched so one purge never holds a huge lock set or bloats WAL
+/// in one go.
+pub(crate) async fn purge(
+    pool: &PgPool,
+    statement: &'static str,
+    older_than: Duration,
+    limit: u32,
+) -> Result<u64> {
+    let deleted = sqlx::query(statement)
+        .bind(secs(older_than))
+        .bind(i64::from(limit))
+        .execute(pool)
+        .await
+        .map_err(db)?
+        .rows_affected();
     Ok(deleted)
 }
 
@@ -160,7 +173,7 @@ pub(crate) async fn requeue_dead(pool: &PgPool, id: Uuid) -> Result<Job> {
         r"
         --sql requeue dead
         update jobs set state = 'available', attempt = 0, run_at = now(), finished_at = null,
-               cancel_requested_at = null
+               cancel_requested_at = null, parked = false
         where id = $1 and state = 'dead'
         returning ",
         job_columns!(),

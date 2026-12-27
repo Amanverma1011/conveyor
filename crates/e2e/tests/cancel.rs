@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use conveyor_core::{FailureOutcome, Heartbeat, JobState, JobStore, NewJob};
 use conveyor_e2e::http::{app, call};
 use conveyor_e2e::sockets::{connect, enqueue, hello, next_of, send, server};
-use conveyor_e2e::{LEASE, config, fast_retry, queue, start, store, wait_for_state};
+use conveyor_e2e::{LEASE, config, fast_retry, private_store, queue, start, store, wait_for_state};
 use conveyor_runtime::{CancellationToken, Handlers, WorkerConfig};
 use serde_json::json;
 
@@ -55,7 +55,7 @@ async fn cancelling_a_running_job_stops_its_handler() {
 
 #[tokio::test]
 async fn a_failure_or_expiry_after_the_request_ends_the_job() {
-    let store = store().await;
+    let store = private_store().await;
     let q = queue();
     for expire in [false, true] {
         store

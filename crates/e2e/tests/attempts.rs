@@ -10,7 +10,7 @@ use conveyor_postgres::PgJobStore;
 use serde_json::json;
 
 async fn claim_one(store: &PgJobStore, q: &str, worker: &str) -> Job {
-    // a retry is due after no delay, but `run_at` may equal the claim's `now()`
+    // a retry waits for its backoff
     for _ in 0..100 {
         if let Some(job) = store.claim(q, worker, 1, LEASE).await.unwrap().pop() {
             return job;
@@ -22,7 +22,8 @@ async fn claim_one(store: &PgJobStore, q: &str, worker: &str) -> Job {
 
 #[tokio::test]
 async fn every_way_an_attempt_ends_is_recorded_once() {
-    let store = store().await;
+    // its own schema, so no other test's reaper takes the expired job first
+    let store = private_store().await;
     let q = queue();
     let id = store
         .enqueue(NewJob::new(&q, "k", json!({})).max_attempts(10))
@@ -47,8 +48,7 @@ async fn every_way_an_attempt_ends_is_recorded_once() {
         .execute(store.pool())
         .await
         .unwrap();
-    // another test's reaper may take it first
-    store.reap_expired(&fast_retry(), 500).await.unwrap();
+    assert_eq!(store.reap_expired(&fast_retry(), 10).await.unwrap(), 1);
 
     let third = claim_one(&store, &q, "w3").await.lease().unwrap();
     let running = store.attempts(id).await.unwrap().pop().unwrap();
