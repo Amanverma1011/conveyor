@@ -1,0 +1,74 @@
+# Changelog
+
+Changes that matter to someone running conveyor or building on it. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org).
+
+## [Unreleased]
+
+Nothing has been released yet: there is no version tag, and the workspace version is
+0.1.0. This entry covers the history from the first commit (2026-12-22).
+
+### Added
+
+- Durable job queue on PostgreSQL: enqueue over HTTP, claim with `SKIP LOCKED`, lease
+  tokens as fencing, retries with backoff and jitter, dead jobs, priorities, delayed
+  jobs, idempotency keys, cron schedules, queue stats and Prometheus metrics.
+- The `conveyor` binary with `migrate`, `serve`, `work` and `bench`, a container image,
+  a Compose file, and Kubernetes manifests with autoscaling on queue depth.
+- Workers in any language over a WebSocket at `GET /v1/workers/connect`, with a sample
+  TypeScript worker in `examples/ts-worker`.
+- `POST /v1/jobs/batch`: up to 500 jobs, all or none.
+- `enqueue_in`: enqueue from Rust inside your own transaction.
+- Cancelling a running job. The API answers `202` and the worker stops the handler at
+  its next heartbeat.
+- Schedules take a timezone, priority, max attempts and timeout.
+- `--oldest-percent` (default 10): a share of each claim goes to the oldest ready jobs,
+  so urgent jobs cannot starve the rest.
+- `conveyor_queue_unclaimed`: ready jobs whose kind no live worker can run.
+- Alert rules and dashboard queries in `deploy/monitoring`.
+- `cargo docker-build` and `cargo docker-push`, an `.env.example`, and a dependency
+  layer in the image build.
+
+### Changed
+
+- **Breaking:** an idempotency key reused for a different request returns `409` instead
+  of the first job.
+- **Breaking:** `/metrics` is served only on `--metrics-bind` (default `0.0.0.0:9090`),
+  no longer on the API port.
+- **Breaking:** days of the week in cron expressions use standard numbering (Sunday is
+  0 or 7). `conveyor migrate` rewrites stored schedules and logs each one that changes.
+- Workers lease jobs for `--lease-secs` (default 10) and renew the lease, instead of
+  leasing for the whole `timeout_secs`. A crashed worker's jobs are retried in seconds.
+- Dead jobs have their own retention, `--dead-retention-hours` (default 720, 0 keeps
+  them forever). They are no longer purged with succeeded jobs.
+- Workers claim only kinds they have a handler for. A job of an unknown kind waits with
+  its attempts intact.
+- List cursors hold a position, so they stay valid after the job is purged.
+- Job ids are UUID v7.
+- Invalid settings are reported by flag name at startup, before connecting.
+- Rust 1.94 is required; sqlx is 0.9; `time` and a built-in evaluator replace `chrono`
+  and the `cron` crate.
+
+### Fixed
+
+- All timestamps come from the database clock, including delays, cron ticks and the
+  purge cutoff.
+- A due cron tick is no longer lost when its schedule is saved again unchanged, and one
+  failing schedule no longer stops the others.
+- A handler stops when its attempt is abandoned, instead of running on without a lease.
+- Heartbeats no longer block the timeout, and a worker that cannot renew its lease in
+  time gives the job up.
+- A WebSocket session gives up a job whose lease is lost and tells the worker to stop.
+- NUL characters are rejected in payloads and idempotency keys and removed from handler
+  errors, which PostgreSQL cannot store.
+- Zero concurrency or claim batch is rejected at startup.
+- Queue gauges and filtered job lists read from indexes instead of scanning the table.
+- The reaper handles a bounded number of batches per tick, so a flood of expired leases
+  cannot delay cron.
+
+### Security
+
+- Unregistered job kinds are labelled `unknown` in metrics, so clients cannot create
+  unlimited time series.
+- `time` updated past a denial-of-service advisory.

@@ -6,7 +6,9 @@ on a 12-core laptop running Postgres 18 locally (see the README).
 
 ---
 
-## ADR-001: At-least-once delivery with fencing, not exactly-once {#adr-001}
+<a id="adr-001"></a>
+
+## ADR-001: At-least-once delivery with fencing, not exactly-once
 
 **Decision.** A job may run more than once; handlers must be idempotent. Lease
 tokens guarantee that only the current owner can record a result.
@@ -35,7 +37,7 @@ USAGE.
 |---|---|---|
 | **Postgres (chosen)** | Enqueue in the same transaction as the business write (no dual write); one system to run, back up and monitor; SQL for inspection | Commit rate caps throughput; table churn needs vacuum tuning |
 | Redis (Sidekiq, BullMQ) | Very fast | Separate store; durability depends on AOF settings; dual-write problem |
-| RabbitMQ / SQS | Mature delivery semantics | Separate system; delayed jobs and cron are bolted on; dual write |
+| RabbitMQ | Mature delivery semantics | Separate system; delayed jobs and cron are bolted on; dual write |
 | Kafka | Huge throughput, replay | Per-job retry/delay/priority is awkward; a lot to operate for a job queue |
 
 Most product teams' job volume is in the hundreds to low thousands per second, far
@@ -112,7 +114,9 @@ due tick, exactly one job.
 
 ---
 
-## ADR-007: Throughput limits and the scaling path {#adr-007}
+<a id="adr-007"></a>
+
+## ADR-007: Throughput limits and the scaling path
 
 Drain throughput for no-op jobs, from one early session on a noisy laptop. Read it for
 the shape, not the values; the README has the current numbers:
@@ -336,6 +340,8 @@ worker sees the request stays `succeeded`: its effects happened.
 
 ---
 
+<a id="adr-020"></a>
+
 ## ADR-020: A tenth of each claim ignores priority
 
 Strict priority starves: if urgent jobs arrive as fast as workers finish them, a
@@ -356,3 +362,21 @@ saving needs a different answer for each. A schedule that runs every hour follow
 elapsed time. Any other fires once per matching day: at the first of two
 occurrences, or shifted by the gap when the time does not exist. Timezone data is
 compiled in (`jiff`), so replicas on different base images agree.
+
+---
+
+## ADR-022: Renovate for updates, merging them only by choice
+
+One configuration (`.github/renovate.json`) covers crates, npm, images and actions, pins
+included. Minor and patch updates arrive as one pull request for actions and one for the
+rest, and a release is proposed only once it is three days old. The kubeconform version
+and checksum in `ci.yml` are still updated by hand.
+
+Dependabot, used before, needed no setup. The cost of Renovate is a token that can write
+to the repository, stored as the `BOT_TOKEN` secret. Without it the workflow only prints
+a warning.
+
+Merging green updates automatically would put code on `main` that nobody read. The
+workflow for it exists but runs only when the repository variable `ENABLE_AUTO_MERGE` is
+`true`, waits for every check, merges only the commit that was checked, and leaves major
+versions to a person.

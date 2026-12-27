@@ -1,0 +1,29 @@
+# Labels added to pull requests by the paths they change (.github/workflows/labeler.yml).
+
+rust:
+  - changed-files:
+      - any-glob-to-any-file: ["crates/**", "xtask/**", "Cargo.toml", "Cargo.lock"]
+
+database:
+  - changed-files:
+      - any-glob-to-any-file: ["crates/postgres/**"]
+
+tests:
+  - changed-files:
+      - any-glob-to-any-file: ["crates/e2e/**"]
+
+docs:
+  - changed-files:
+      - any-glob-to-any-file: ["docs/**", "**/*.md"]
+
+deploy:
+  - changed-files:
+      - any-glob-to-any-file: ["deploy/**", "Dockerfile", "docker-compose.yml"]
+
+examples:
+  - changed-files:
+      - any-glob-to-any-file: ["examples/**"]
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file: [".github/**", "deny.toml", ".gitleaks.toml"]

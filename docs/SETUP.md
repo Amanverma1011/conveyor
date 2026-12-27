@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Rust (stable, 1.94+): https://rustup.rs
-- PostgreSQL 14+ (any of: Docker, a local install, or a free Neon/Supabase database)
+- PostgreSQL 14+ (Docker, a local install, or a hosted database). CI tests on 18
 - Optional: Docker (for `docker compose`), `kind` + `kubectl` (for Kubernetes)
 
 On Windows the MSVC build tools are required by Rust (the rustup installer offers them).
@@ -85,6 +85,27 @@ crates/
   api/        Axum router
   cli/        the `conveyor` binary (migrate | serve | work | bench)
   e2e/        integration tests against real Postgres
-deploy/k8s/   Kustomize base + local overlay (kind)
+xtask/        `cargo docker-build` and `cargo docker-push`
+examples/     TypeScript worker for the WebSocket protocol
+deploy/
+  k8s/        Kustomize base + local overlay (kind)
+  monitoring/ alert rules and dashboard queries
 docs/         PRD, ARCHITECTURE, DECISIONS, SETUP, DEPLOY, USAGE, INTERVIEW
+.github/      workflows, Renovate configuration, issue and pull request templates
 ```
+
+## GitHub automation
+
+CI, secret scanning and labelling need no setup. The rest is off until it is configured
+in the repository settings (Secrets and variables → Actions). Never put a token in a file.
+
+| Name | Kind | Used for |
+|---|---|---|
+| `BOT_TOKEN` | secret | Renovate and auto-merge. A fine-grained token for this repository with read and write access to Contents, Commit statuses, Issues, Pull requests and Workflows, and read access to Dependabot alerts |
+| `ENABLE_AUTO_MERGE` | variable | `true` merges Renovate's minor and patch updates into `main` once every check passes. Off by default |
+| `BOT_USERNAME` | variable | Login of the account that owns `BOT_TOKEN`; auto-merge accepts only its pull requests |
+| `MAIL_SERVER`, `REPORT_EMAIL` | variables | SMTP host (TLS on port 465) and recipient of the weekly maintenance report |
+| `MAIL_USERNAME`, `MAIL_PASSWORD` | secrets | SMTP login for the report. Without all four mail settings the report is only on the run's summary page |
+| `ALERTS_TOKEN` | secret, optional | Fine-grained token with read access to Dependabot and secret scanning alerts, for the report |
+| `GITLEAKS_LICENSE` | secret, optional | Needed only if the repository belongs to an organization |
+| `ENABLE_CODEQL`, `ENABLE_DEPENDENCY_REVIEW` | variables | `true` runs them on a private repository, which needs GitHub Advanced Security. Public repositories always run them |

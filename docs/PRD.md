@@ -7,7 +7,7 @@ email, charging a card, calling a slow partner API, rendering a PDF, running a n
 report. That work must happen eventually, survive crashes and deploys, be retried
 when a dependency is down, and not be done twice by accident.
 
-Teams usually add a broker (Redis + Sidekiq, RabbitMQ + Celery, SQS). That adds a
+Teams usually add a broker (Redis + Sidekiq, RabbitMQ + Celery). That adds a
 second stateful system and a consistency problem: the app writes the order to
 Postgres and then publishes "send receipt" to the broker. If the process dies
 between the two, the receipt is lost; if it publishes first and the write rolls
@@ -24,25 +24,32 @@ back, a receipt goes out for an order that does not exist.
 ## Functional requirements
 
 1. Enqueue a job with queue, kind, JSON payload, priority, max attempts, timeout and
-   an optional start time (`run_at` or `delay_secs`).
-2. Optional idempotency key per queue: repeating an enqueue returns the first job.
+   an optional start time (`run_at` or `delay_secs`), one at a time or up to 500 in
+   one all-or-nothing batch.
+2. Optional idempotency key per queue: repeating an enqueue returns the first job, and
+   a key reused for a different request is refused.
 3. Workers claim ready jobs by priority, then age, and run them with bounded
-   concurrency.
+   concurrency. A share of each claim (10% by default) goes to the oldest jobs whatever
+   their priority.
 4. Handler errors are retryable or permanent. Retryable errors are retried with
    exponential backoff and jitter until `max_attempts`; then the job is dead.
 5. Jobs of crashed or stuck workers are retried after their lease expires.
 6. Cancel a waiting or running job; requeue a dead job.
-7. Recurring jobs from cron expressions, firing once per tick across all replicas.
+7. Recurring jobs from cron expressions in a chosen timezone, firing once per tick
+   across all replicas.
 8. Queue stats: ready, scheduled, running, succeeded, dead, cancelled, lag.
 9. Succeeded and cancelled jobs are purged after a retention period. Dead jobs are
    kept 30 days by default, or until an operator acts if that retention is set to 0.
+10. Workers in any language connect over a WebSocket, with the same fencing as Rust
+    workers.
+11. Jobs whose kind no live worker can run are visible in the metrics.
 
 ## Non-functional requirements
 
 | Requirement | Target | Measured |
 |---|---|---|
 | Pickup latency on an idle worker | p99 < 10 ms | p99 3.7–4.9 ms at 200 jobs/s |
-| Throughput on a single Postgres | > 5,000 jobs/s | 10,400–11,500 jobs/s (4 workers, laptop) |
+| Throughput on a single Postgres | > 5,000 jobs/s | 10,400–11,500 jobs/s (4 workers, laptop); about 15% less with ADR-020 |
 | Duplicate execution without a crash | 0 | 0 across all benchmark and test runs |
 | Lost jobs on worker crash or deploy | 0 | covered by fencing, reaper and drain tests |
 | API and workers | stateless, horizontally scalable | yes; KEDA and HPA |
@@ -52,7 +59,7 @@ back, a receipt goes out for an order that does not exist.
 
 - **Exactly-once execution.** Impossible when the handler has side effects outside
   the database; see DECISIONS ADR-001. Handlers must be idempotent.
-- **Workflows / DAGs** (Temporal-style). Jobs are independent; chaining is done by
+- **Workflows / DAGs.** Jobs are independent; chaining is done by
   enqueuing the next job from a handler.
 - **Multi-region.** One Postgres primary is the source of truth.
 - **More than ~20k jobs/s.** Past that, a log-based system (Kafka) fits better. ADR-007

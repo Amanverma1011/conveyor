@@ -1,0 +1,55 @@
+name: renovate
+
+# Opens dependency update pull requests, configured in .github/renovate.json.
+# Without the BOT_TOKEN secret the run ends with a warning and changes nothing.
+
+on:
+  schedule:
+    - cron: "30 0 * * 1" # Monday 00:30 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  # renovate: datasource=docker depName=ghcr.io/renovatebot/renovate
+  UPDATER_VERSION: 45.55.1
+
+jobs:
+  renovate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HAS_BOT_TOKEN: ${{ secrets.BOT_TOKEN != '' }}
+    steps:
+      - name: Explain a skipped run
+        if: env.HAS_BOT_TOKEN != 'true'
+        run: echo "::warning::The BOT_TOKEN secret is not set, so Renovate did not run."
+
+      - name: Commit as the account that owns the token
+        if: env.HAS_BOT_TOKEN == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          author=$(gh api user --jq '"\(.name // .login) <\(.id)+\(.login)@users.noreply.github.com>"')
+          login=$(gh api user --jq .login)
+          {
+            echo "RENOVATE_GIT_AUTHOR=$author"
+            echo "RENOVATE_USERNAME=$login"
+          } >> "$GITHUB_ENV"
+
+      - name: Run Renovate
+        if: env.HAS_BOT_TOKEN == 'true'
+        uses: renovatebot/github-action@6207c0d561960041bfbfef7521f6603c895b286a # v48.0.4
+        env:
+          RENOVATE_PLATFORM: github
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_REQUIRE_CONFIG: required
+        with:
+          token: ${{ secrets.BOT_TOKEN }}
+          renovate-version: ${{ env.UPDATER_VERSION }}

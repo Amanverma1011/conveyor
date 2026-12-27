@@ -12,6 +12,9 @@
 > laptop it drains about 11,000 jobs a second with under 5 ms p99 pickup latency, and the
 > benchmark verifies zero duplicate executions."
 
+The throughput was measured before a tenth of each claim went to the oldest jobs; that
+cost about 15% on empty jobs (ADR-020). Say so if asked.
+
 Then stop and let them pick a thread.
 
 ## Draw this on the whiteboard
@@ -24,12 +27,13 @@ Then stop and let them pick a thread.
                                              → run handler → heartbeat → complete(token)
 ```
 
-Then the state machine: `available → running → succeeded | available (retry) | dead`.
+Then the state machine: `available → running → succeeded | available (retry) | dead`,
+plus `cancelled` from `available` or `running`.
 
 ## Deep dives you should be able to do
 
 ### 1. How do two workers not grab the same job?
-The claim is one statement: a CTE selects the next N available ids `ORDER BY
+The claim is one statement: a CTE (two, with the oldest-first share) selects the next N available ids `ORDER BY
 priority DESC, run_at, id LIMIT N FOR UPDATE SKIP LOCKED`, and the `UPDATE` sets them
 to running with a fresh `gen_random_uuid()` lease token. `FOR UPDATE` locks the rows;
 `SKIP LOCKED` makes other claimers skip locked rows instead of waiting, so 16
@@ -57,7 +61,7 @@ No, it's at-least-once, and nothing that has external side effects can be
 exactly-once: if the worker sends the email and dies before recording it, retrying is
 the only safe choice. What I *do* guarantee: no duplicates without a failure, no
 stale writes (fencing), and idempotent enqueue. Handlers are idempotent, using the
-job id as an idempotency key downstream. That's the same contract as SQS and Sidekiq.
+job id as an idempotency key downstream. That's the same contract as Sidekiq.
 
 ### 5. Why Postgres and not Redis or Kafka?
 Transactional enqueue (the job commits with the order or not at all), one less
@@ -107,6 +111,18 @@ and its jobs are retried at once; credits bound unacked jobs; a reconnect with t
 same worker id replaces the old session. *Proof:* `tests/sockets.rs` and
 `examples/ts-worker` (ADR-016).
 
+### 12. How do you cancel a job that is already running?
+The server can't reach into a worker, and clearing the lease would look like a crash. So
+cancel records a request and answers `202`; the worker's next heartbeat (within about
+3 s) returns it, the worker aborts the handler and ends the job through its own lease.
+A job that finishes first stays `succeeded`, because its effects happened. *Proof:*
+`tests/cancel.rs` (ADR-019).
+
+### 13. What if a client reuses an idempotency key by mistake?
+Each keyed job stores a hash of the request. The same request gets the original job
+back; a different one gets `409`. Returning the old job would hide the bug: the caller
+would think the second job was enqueued (ADR-018).
+
 ## Code-quality talking points
 
 - **Hexagonal layout.** The `JobStore` trait lives in `core`; the runtime and API are
@@ -122,8 +138,8 @@ same worker id replaces the old session. *Proof:* `tests/sockets.rs` and
 - **Failure isolation.** Each handler runs in its own task: panics become retryable
   failures; timeouts abort the task.
 - **Gates.** `clippy::pedantic` with warnings as errors, `unsafe_code = "forbid"`,
-  cargo-deny, CodeQL, gitleaks, kubeconform, and a CI benchmark that fails on any
-  duplicate execution.
+  cargo-deny, CodeQL, gitleaks, dependency review, kubeconform, and a CI benchmark that
+  fails on any duplicate execution.
 
 ## Questions to expect (with short answers)
 
@@ -133,13 +149,15 @@ same worker id replaces the old session. *Proof:* `tests/sockets.rs` and
 | What if Postgres goes down? | API returns 503, readiness fails, workers back off; liveness stays green so pods aren't restarted. Nothing is lost: all state is in Postgres. HA comes from a managed primary/standby |
 | Table bloat? | Each job is updated 2–3 times. Autovacuum at 2% for `jobs`, partial indexes so the claim path ignores dead history, batched purge after retention |
 | A poison job that always crashes the worker process? | It burns its attempts via lease expiry and ends up dead, visible in `conveyor_queue_dead`. In-process panics are already caught |
-| Priority starvation? | Strict priority can starve low priority under sustained load. Fixes: separate queues per class, or aging (boost priority by wait time) |
+| Priority starvation? | A tenth of each claim is taken oldest first whatever the priority, from its own partial index. Ageing would need constant updates or an expression no index can serve (ADR-020). Separate queues per class also work |
 | Fairness between tenants? | Queue per tenant tier or a per-tenant concurrency cap; out of scope now |
 | Why not hold the row lock while the job runs? | One connection per running job and long transactions blocking vacuum (ADR-004) |
 | How would you add rate limiting per kind? | A token bucket per kind in the claim path, or a `concurrency_limit` per kind checked against running counts |
 | How do you test concurrency? | Integration tests against real Postgres with many concurrent tasks: claimers, idempotent enqueues, cron schedulers; plus the benchmark's exactly-once check |
 
 ## What I'd build next
+
+None of this exists yet.
 
 1. Batched completions plus async commit, measured with `conveyor bench` on a quieter
    machine than a laptop (drain measured at 10.4k–11.5k jobs/s here, but runs vary).

@@ -84,7 +84,7 @@ let handlers = Handlers::new().register("invoice.render", |ctx| async move {
 Rules for handlers:
 
 - **Be idempotent.** Delivery is at-least-once. Use the job id as an idempotency key
-  with external APIs (Stripe, SES and most payment APIs accept one), or record
+  with external APIs (most payment APIs accept one), or record
   "done" for `ctx.job.id` in your own table in the same transaction as your write.
 - **Choose the error kind.** `retryable` for things that may work later (timeouts,
   5xx, locks); `permanent` for things that never will (validation, 4xx, missing
@@ -145,6 +145,15 @@ INSERT INTO jobs (id, queue, kind, payload)
 SELECT pg_notify('conveyor_jobs', 'emails');
 COMMIT;
 ```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `conveyor migrate` | Apply pending migrations and exit |
+| `conveyor serve` | HTTP API, WebSocket workers and the maintenance loop (reaper, cron, purge, gauges) |
+| `conveyor work` | Run a worker with the built-in demo handlers |
+| `conveyor bench` | Measure throughput and pickup latency; fails on any duplicate execution. `conveyor bench --help` lists its flags |
 
 ## Configuration
 
