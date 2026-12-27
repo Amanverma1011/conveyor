@@ -19,3 +19,13 @@ trim_trailing_whitespace = false
 
 [Makefile]
 indent_style = tab
+
+# same line endings as .gitattributes
+[*.{cmd,ps1}]
+end_of_line = crlf
+
+# generated files: leave them as the tool writes them
+[{Cargo.lock,package-lock.json}]
+indent_size = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
