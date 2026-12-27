@@ -22,7 +22,7 @@ flowchart TB
         HB[Heartbeats]
     end
 
-    PG[(PostgreSQL<br/>jobs · cron_schedules)]
+    PG[(PostgreSQL<br/>jobs · cron_schedules · worker_sessions)]
     PROM[Prometheus]
     KEDA[KEDA]
 
@@ -106,9 +106,11 @@ sequenceDiagram
     alt inserted
         A->>P: pg_notify('conveyor_jobs', queue); COMMIT
         A-->>C: 201 Created + Location
-    else key exists
+    else key exists, same request fingerprint
         A->>P: SELECT the existing job; COMMIT
         A-->>C: 200 OK + Idempotent-Replayed: true (same job)
+    else key exists, different request
+        A-->>C: 409 conflict
     end
 ```
 
@@ -134,6 +136,9 @@ sequenceDiagram
     Note over T,P: 0 rows updated → LeaseLost: another worker owns the job; drop the result
 ```
 
+- **Oldest first share.** The diagram shows the claim by priority. By default a tenth of
+  each claim is taken by `run_at` alone in the same statement, so low priorities still
+  run (ADR-020).
 - **Backpressure.** The loop claims at most `concurrency - in_flight` jobs, so a
   worker never holds more leases than it can run.
 - **Wakeups.** An idle worker waits on NOTIFY or a 1 s poll, whichever comes first.
@@ -198,15 +203,31 @@ nobody runs is therefore read on every claim: 36 ms with 200,000 such jobs ready
 
 ## Data model
 
+Simplified from `crates/postgres/migrations/`:
+
 ```sql
 jobs (
   id uuid pk (v7), queue text, kind text, payload jsonb,
   state text check in (available, running, succeeded, dead, cancelled),
   priority smallint, attempt int, max_attempts int,
-  run_at timestamptz, timeout_secs int, idempotency_key text,
+  run_at timestamptz, timeout_secs int,
+  idempotency_key text, request_fingerprint text,
   lease_token uuid, lease_expires_at timestamptz, locked_by text,
+  cancel_requested_at timestamptz,
   last_error text, created_at, started_at, finished_at,
   check ((state = 'running') = (lease_token is not null and lease_expires_at is not null))
+)
+
+cron_schedules (
+  name text pk, queue, kind, payload, cron text, cron_source text, timezone text,
+  priority, max_attempts, timeout_secs, enabled boolean,
+  next_run_at timestamptz, last_enqueued_at, created_at, updated_at
+)
+
+worker_sessions (
+  session_id uuid pk, worker_id text, queue text, kinds text[],
+  transport text check in (in_process, websocket),
+  started_at timestamptz, last_seen_at timestamptz
 )
 ```
 
@@ -300,7 +321,7 @@ Postgres stops receiving traffic.
 | Postgres unreachable | Claim loop backs off (100 ms → 5 s); API returns 503 `unavailable`; readiness fails; liveness stays green |
 | NOTIFY connection drops | Listener reconnects with backoff and wakes workers once; poll interval is the fallback |
 | An API pod dies | Others keep serving and keep running maintenance; no leader to re-elect |
-| Duplicate enqueue (client retry) | Same idempotency key → same job, `200` instead of `201` |
+| Duplicate enqueue (client retry) | Same idempotency key → same job, `200` instead of `201`; a different request under that key → `409` |
 
 ## Observability
 

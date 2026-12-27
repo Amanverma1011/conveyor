@@ -49,10 +49,10 @@ Jobs those pods were running stay `running` until their lease expires
 
 | Item | How |
 |---|---|
-| Postgres | Managed (RDS, Cloud SQL, Azure Flexible Server, Neon) with backups and a standby. Point `DATABASE_URL` at the primary; claims need writes |
+| Postgres | A managed service or your own, with backups and a standby. Point `DATABASE_URL` at the primary; claims need writes |
 | Connection budget | `CONVEYOR_DB_MAX_CONNECTIONS` × (API replicas + worker replicas) must fit `max_connections`. Above ~200 total, put PgBouncer (transaction mode) in front. LISTEN needs a session connection, so give workers a direct connection or a session-mode pool |
 | Secrets | `conveyor-secrets` (DATABASE_URL, CONVEYOR_API_TOKEN) from External Secrets / Sealed Secrets / CSI driver, never committed |
-| Image | Pin a version tag from GHCR (`release.yml` publishes on `v*` tags, with SBOM and provenance) |
+| Image | Pushing a `v*` tag makes `release.yml` publish the image to GHCR with SBOM and provenance. Pin that version, not `latest`. No version has been released yet, so build your own until then (`cargo docker-push`) |
 | Ingress | TLS-terminating Ingress or Gateway in front of `svc/conveyor-api`; the API speaks plain HTTP inside the cluster. WebSocket workers (`/v1/workers/connect`) need an ingress that passes the `Upgrade` header and an idle timeout above the 1 s ping interval (most default to 60 s). No sticky sessions are needed: a worker's session lives on whichever pod it reached |
 | `/metrics` | Served on port 9090 (`CONVEYOR_METRICS_BIND`), which the Service does not expose, so no ingress can reach it |
 | Metrics | Scrape annotations are on the pods. Alert rules are in [`deploy/monitoring/alerts.yaml`](../deploy/monitoring/alerts.yaml), dashboard queries next to it. Every API replica exports the same queue gauges, so aggregate them with `max by (queue)`, never `sum` |
