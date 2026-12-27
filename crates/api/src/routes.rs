@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::dto::{
-    BatchItem, BatchReply, BatchRequest, EnqueueRequest, JobPage, JobView, ListQuery,
+    AttemptList, BatchItem, BatchReply, BatchRequest, EnqueueRequest, JobPage, JobView, ListQuery,
     ScheduleRequest,
 };
 use crate::error::{ApiError, ApiResult};
@@ -81,6 +81,15 @@ pub async fn get_job<S: JobStore>(
 ) -> ApiResult<Json<JobView>> {
     let Path(id) = id?;
     Ok(Json(state.store.get(id).await?.into()))
+}
+
+pub async fn list_attempts<S: JobStore>(
+    State(state): State<AppState<S>>,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> ApiResult<Json<AttemptList>> {
+    let Path(id) = id?;
+    let attempts = state.store.attempts(id).await?;
+    Ok(Json(AttemptList { attempts }))
 }
 
 pub async fn list_jobs<S: JobStore>(

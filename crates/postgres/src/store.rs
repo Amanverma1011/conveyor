@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use conveyor_core::{
-    ClaimRequest, CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, Heartbeat, Job,
+    Attempt, ClaimRequest, CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, Heartbeat, Job,
     JobStore, Lease, ListFilter, NewCronSchedule, NewJob, QueueGauges, QueueStats, Result,
     RetryPolicy, WorkerSession,
 };
@@ -10,7 +10,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::listener::NOTIFY_CHANNEL;
-use crate::{batch, claim, enqueue, jobs, lease, presence, schedules};
+use crate::{attempts, batch, claim, enqueue, jobs, lease, presence, schedules};
 
 #[derive(Clone)]
 pub struct PgJobStore {
@@ -72,6 +72,10 @@ impl JobStore for PgJobStore {
 
     async fn get(&self, id: Uuid) -> Result<Job> {
         jobs::get(&self.pool, id).await
+    }
+
+    async fn attempts(&self, id: Uuid) -> Result<Vec<Attempt>> {
+        attempts::list(&self.pool, id).await
     }
 
     async fn list(&self, filter: ListFilter) -> Result<Vec<Job>> {

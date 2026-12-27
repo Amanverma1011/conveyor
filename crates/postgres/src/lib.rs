@@ -5,6 +5,7 @@
 //! partial unique index makes enqueue idempotent, and `LISTEN`/`NOTIFY` wakes idle
 //! workers without polling. No Redis, no `ZooKeeper`, no leader election.
 
+mod attempts;
 mod batch;
 mod claim;
 mod enqueue;

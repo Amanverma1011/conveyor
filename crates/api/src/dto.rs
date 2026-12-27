@@ -2,7 +2,7 @@
 //! wire format can stay stable while the domain evolves, and so internal fields
 //! (the lease token) can never leak by accident.
 
-use conveyor_core::{Job, JobState, NewCronSchedule, NewJob, limits};
+use conveyor_core::{Attempt, Job, JobState, NewCronSchedule, NewJob, limits};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -147,6 +147,12 @@ impl From<Job> for JobView {
             cancel_requested_at: job.cancel_requested_at,
         }
     }
+}
+
+/// The attempts of one job, oldest first.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AttemptList {
+    pub attempts: Vec<Attempt>,
 }
 
 #[derive(Debug, Deserialize, Validate)]

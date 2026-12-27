@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
+use crate::attempt::Attempt;
 use crate::claim::ClaimRequest;
 use crate::cron_schedule::{CronSchedule, NewCronSchedule};
 use crate::error::Result;
@@ -39,6 +40,10 @@ pub trait JobStore: Send + Sync + 'static {
     fn enqueue_many(&self, jobs: Vec<NewJob>) -> impl Future<Output = Result<u64>> + Send;
 
     fn get(&self, id: Uuid) -> impl Future<Output = Result<Job>> + Send;
+
+    /// Every attempt at the job, oldest first, ending with the one in progress. The
+    /// history is purged with its job.
+    fn attempts(&self, id: Uuid) -> impl Future<Output = Result<Vec<Attempt>>> + Send;
 
     fn list(&self, filter: ListFilter) -> impl Future<Output = Result<Vec<Job>>> + Send;
 
