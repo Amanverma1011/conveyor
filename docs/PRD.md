@@ -43,13 +43,19 @@ back, a receipt goes out for an order that does not exist.
 10. Workers in any language connect over a WebSocket, with the same fencing as Rust
     workers.
 11. Jobs whose kind no live worker can run are visible in the metrics.
+12. Every attempt is kept with its worker, times, outcome and error, and purged with its
+    job.
+13. Jobs can share a group (a tenant, a campaign) that is listed, counted, cancelled,
+    retried and paused as one.
+14. An operator can pause a queue, a kind or a group, and limit a kind's rate and
+    concurrency over all workers, without a restart.
 
 ## Non-functional requirements
 
 | Requirement | Target | Measured |
 |---|---|---|
 | Pickup latency on an idle worker | p99 < 10 ms | p99 3.7–4.9 ms at 200 jobs/s |
-| Throughput on a single Postgres | > 5,000 jobs/s | 10,400–11,500 jobs/s (4 workers, laptop); about 15% less with ADR-020 |
+| Throughput on a single Postgres | > 5,000 jobs/s | 10,400–11,500 jobs/s (4 workers, laptop); not measured again since: ADR-020 and ADR-023 each cost about 15% |
 | Duplicate execution without a crash | 0 | 0 across all benchmark and test runs |
 | Lost jobs on worker crash or deploy | 0 | covered by fencing, reaper and drain tests |
 | API and workers | stateless, horizontally scalable | yes; KEDA and HPA |

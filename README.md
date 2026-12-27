@@ -41,6 +41,8 @@ them.
 | Each cron tick runs once, even with N schedulers | Row lock on the schedule + idempotency key derived from the tick |
 | Rolling deploys don't drop work | SIGTERM → stop claiming → drain in-flight jobs → exit; workers claim only kinds they have a handler for, so a new kind waits for a new worker |
 | Urgent jobs don't starve the rest | A tenth of each claim goes to the oldest ready jobs, whatever their priority |
+| Limits hold over all workers | A claim locks the kind's token bucket, counts what runs, and pays for what it takes in one transaction |
+| A pause holds at once | The claim statement reads pauses itself; nothing is cached |
 | Dead jobs are kept | Succeeded and cancelled jobs are purged after retention; dead jobs stay for 30 days by default, or forever |
 | Workers in any language get the same fencing | WebSocket workers never see a lease token; the server writes through it, so a stale ack is rejected |
 
@@ -54,9 +56,10 @@ exactly-once is impossible here and what fencing does buy.
 Measured with `conveyor bench` on a Ryzen 5 7535HS laptop (6 cores, 12 threads,
 15 GB, Windows 11), Postgres 18 with default settings on the same machine, release
 build, a fresh database per run. Every run also checks that every job succeeded on
-its first attempt (no duplicate execution). These runs predate the oldest-first share of
-each claim ([ADR-020](docs/DECISIONS.md#adr-020)); with it, a drain of empty jobs measured about
-15% slower side by side.
+its first attempt (no duplicate execution). These runs predate two features
+that cost writes: the oldest-first share of each claim
+([ADR-020](docs/DECISIONS.md#adr-020)) and the attempt history (ADR-023). Side by side,
+each made empty jobs about 15% slower.
 
 | Measurement (two runs) | Result |
 |---|---|
@@ -145,10 +148,10 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Quality gates
 
 - `clippy::pedantic` with warnings as errors, `unsafe_code = "forbid"`
-- 117 tests: 52 unit and doc tests (domain rules, cron evaluation and timezones, the
-  WebSocket protocol), and 65 integration tests against real Postgres. They cover
+- 139 tests: 56 unit and doc tests (domain rules, cron evaluation and timezones, the
+  WebSocket protocol), and 83 integration tests against real Postgres. They cover
   concurrent claims, lease fencing, crash recovery within seconds, idempotency
-  races, cron exactly-once across 8 schedulers, cancellation, handler panics, timeouts,
+  races, cron exactly-once across 8 schedulers, cancellation, limits and pauses across workers, handler panics, timeouts,
   stuck heartbeats and graceful drain, some of them through the HTTP router and real
   WebSocket connections.
 - CI: fmt, clippy, tests on Postgres 18, a benchmark smoke run, `cargo-deny`

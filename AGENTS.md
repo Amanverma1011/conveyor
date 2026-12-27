@@ -15,6 +15,10 @@
   and never send it to a WebSocket worker.
 - Start every multiline SQL statement with a `--sql name` line, so slow-query logs name
   it.
+- One plan must fit all values of a statement (the pool forces generic plans). Write a
+  value a partial index depends on as a literal, not a parameter.
+- A new way to end an attempt records it with `record_attempt!`. A query over waiting jobs
+  that claims use needs `not parked`.
 - `unsafe` is forbidden and `clippy::pedantic` warnings are errors. An `allow` needs a
   one-line reason.
 
