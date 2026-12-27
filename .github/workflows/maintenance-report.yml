@@ -1,0 +1,113 @@
+name: maintenance-report
+
+# Weekly summary of dependency updates, security alerts and CI on main. It is always
+# written to the run's summary page, and emailed when these are set:
+#   secrets    MAIL_USERNAME, MAIL_PASSWORD (an app password, not the account's)
+#   variables  MAIL_SERVER (SMTP host, TLS on port 465), REPORT_EMAIL (recipient)
+# The secret ALERTS_TOKEN is optional: a fine-grained token with read access to
+# Dependabot and secret scanning alerts, which the workflow's own token cannot read.
+
+on:
+  schedule:
+    - cron: "30 4 * * 1" # Monday 04:30 UTC, after Renovate and CodeQL
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read # last ci run
+      security-events: read # code scanning alerts
+    env:
+      PERIOD_DAYS: "7"
+      HAS_MAIL: >-
+        ${{ secrets.MAIL_USERNAME != '' && secrets.MAIL_PASSWORD != ''
+        && vars.MAIL_SERVER != '' && vars.REPORT_EMAIL != '' }}
+    steps:
+      - name: Build the report
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALERTS_TOKEN: ${{ secrets.ALERTS_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          since=$(date -u -d "$PERIOD_DAYS days ago" +%F)
+          clean='def clean: gsub("[\\[\\]<>|`\n]"; " ");'
+
+          merged=$(gh pr list --state merged --label dependencies --limit 100 \
+            --search "merged:>=$since" --json number,title,url)
+          open=$(gh pr list --state open --label dependencies --limit 100 \
+            --json number,title,url)
+          ci=$(gh run list --workflow ci.yml --branch main --limit 1 --json status,conclusion \
+            --jq '.[0] | if . == null then "no runs" elif .status == "completed" then .conclusion else .status end')
+
+          # prints the open alerts of one kind, or "unavailable"
+          alerts() { # token, path
+            [ -n "$1" ] || { echo unavailable; return; }
+            local pages
+            if pages=$(GH_TOKEN="$1" gh api --paginate --slurp \
+              "repos/$GH_REPO/$2/alerts?state=open&per_page=100" 2>/dev/null); then
+              jq -c 'add // []' <<<"$pages"
+            else
+              echo unavailable
+            fi
+          }
+          code=$(alerts "$GH_TOKEN" code-scanning)
+          deps=$(alerts "$ALERTS_TOKEN" dependabot)
+          leaks=$(alerts "$ALERTS_TOKEN" secret-scanning)
+
+          count() { [ "$1" = unavailable ] && echo unavailable || jq length <<<"$1"; }
+          section() { # title, items, jq filter for one line
+            printf '\n### %s\n\n' "$1"
+            if [ "$2" = unavailable ]; then echo "Unavailable."; return; fi
+            if [ "$(jq length <<<"$2")" = 0 ]; then echo "None."; return; fi
+            jq -r "$clean .[] | \"- \" + ($3)" <<<"$2"
+          }
+
+          {
+            echo "## Maintenance report: $GH_REPO"
+            echo
+            echo "$since to $(date -u +%F)"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| CI on main | $ci |"
+            echo "| Updates merged | $(count "$merged") |"
+            echo "| Updates open | $(count "$open") |"
+            echo "| CodeQL alerts | $(count "$code") |"
+            echo "| Dependency alerts | $(count "$deps") |"
+            echo "| Secret alerts | $(count "$leaks") |"
+            section "Updates open" "$open" '"[#\(.number)](\(.url)) \(.title | clean)"'
+            section "Updates merged" "$merged" '"[#\(.number)](\(.url)) \(.title | clean)"'
+            section "CodeQL alerts" "$code" '"[\(.rule.id)](\(.html_url)) \(.rule.description // "" | clean)"'
+            section "Dependency alerts" "$deps" '"[\(.dependency.package.name)](\(.html_url)) \(.security_advisory.severity): \(.security_advisory.summary | clean)"'
+            section "Secret alerts" "$leaks" '"[\(.secret_type_display_name | clean)](\(.html_url))"'
+          } > report.md
+
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "subject=${GH_REPO#*/}: $(count "$open") updates open, CI $ci" >> "$GITHUB_OUTPUT"
+
+      - name: Email the report
+        if: env.HAS_MAIL == 'true'
+        uses: dawidd6/action-send-mail@23dcd4cda5c371c0d0ce1dc09d65d627bf91018d # v25
+        with:
+          server_address: ${{ vars.MAIL_SERVER }}
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          from: ${{ github.event.repository.name }} <${{ secrets.MAIL_USERNAME }}>
+          to: ${{ vars.REPORT_EMAIL }}
+          subject: ${{ steps.build.outputs.subject }}
+          html_body: file://report.md
+          convert_markdown: true
+
+      - name: Explain a missing email
+        if: env.HAS_MAIL != 'true'
+        run: echo "::notice::Email is not configured. The report is on the summary page."
