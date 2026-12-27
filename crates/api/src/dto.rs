@@ -38,6 +38,9 @@ pub struct EnqueueRequest {
     pub delay_secs: Option<u32>,
     #[garde(length(bytes, min = 1, max = limits::MAX_IDEMPOTENCY_KEY_LEN))]
     pub idempotency_key: Option<String>,
+    /// Tenant, campaign or event the job belongs to.
+    #[garde(length(bytes, min = 1, max = limits::MAX_GROUP_KEY_LEN))]
+    pub group_key: Option<String>,
 }
 
 impl EnqueueRequest {
@@ -69,6 +72,7 @@ impl EnqueueRequest {
             .delay_secs
             .map(|secs| std::time::Duration::from_secs(u64::from(secs)));
         job.idempotency_key = idempotency_key;
+        job.group_key = self.group_key;
         Ok(job)
     }
 }
@@ -109,6 +113,8 @@ pub struct JobView {
     pub run_at: OffsetDateTime,
     pub timeout_secs: i32,
     pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub group_key: Option<String>,
     pub locked_by: Option<String>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub lease_expires_at: Option<OffsetDateTime>,
@@ -138,6 +144,7 @@ impl From<Job> for JobView {
             run_at: job.run_at,
             timeout_secs: job.timeout_secs,
             idempotency_key: job.idempotency_key,
+            group_key: job.group_key,
             locked_by: job.locked_by,
             lease_expires_at: job.lease_expires_at,
             last_error: job.last_error,
@@ -162,6 +169,9 @@ pub struct ListQuery {
     pub queue: Option<String>,
     #[garde(skip)]
     pub state: Option<JobState>,
+    /// Needs `queue`.
+    #[garde(length(bytes, min = 1, max = limits::MAX_GROUP_KEY_LEN))]
+    pub group_key: Option<String>,
     /// `next_before` from the previous page.
     #[garde(length(bytes, min = 1, max = 64))]
     pub before: Option<String>,

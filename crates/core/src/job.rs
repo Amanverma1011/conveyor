@@ -10,6 +10,7 @@ pub mod limits {
     pub const MAX_QUEUE_LEN: usize = 64;
     pub const MAX_KIND_LEN: usize = 128;
     pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 255;
+    pub const MAX_GROUP_KEY_LEN: usize = 128;
     pub const MAX_PAYLOAD_BYTES: usize = 256 * 1024;
     pub const PRIORITY_RANGE: std::ops::RangeInclusive<i16> = -100..=100;
     pub const MAX_ATTEMPTS_RANGE: std::ops::RangeInclusive<i32> = 1..=100;
@@ -109,6 +110,9 @@ pub struct Job {
     pub run_at: OffsetDateTime,
     pub timeout_secs: i32,
     pub idempotency_key: Option<String>,
+    /// Tenant, campaign or event the job belongs to.
+    #[serde(default)]
+    pub group_key: Option<String>,
     pub lease_token: Option<Uuid>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub lease_expires_at: Option<OffsetDateTime>,
@@ -195,6 +199,8 @@ impl EnqueueOutcome {
 pub struct ListFilter {
     pub queue: Option<String>,
     pub state: Option<JobState>,
+    /// Needs `queue`: a group belongs to one queue.
+    pub group_key: Option<String>,
     pub before: Option<Cursor>,
     pub limit: u32,
 }

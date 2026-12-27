@@ -101,6 +101,7 @@ pub async fn list_jobs<S: JobStore>(
     let filter = ListFilter {
         queue: query.queue,
         state: query.state,
+        group_key: query.group_key,
         before: query.before.as_deref().map(str::parse).transpose()?,
         limit: query.limit.unwrap_or(DEFAULT_PAGE),
     };

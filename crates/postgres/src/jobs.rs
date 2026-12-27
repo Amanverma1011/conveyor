@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use conveyor_core::{CoreError, Job, ListFilter, Result, validate_queue_name};
+use conveyor_core::{
+    CoreError, Job, JobState, ListFilter, Result, validate_group_key, validate_queue_name,
+};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
@@ -56,34 +58,70 @@ pub(crate) async fn list(pool: &PgPool, filter: ListFilter) -> Result<Vec<Job>> 
     if let Some(queue) = &filter.queue {
         validate_queue_name(queue)?;
     }
-    // only the filters present go into the WHERE clause: `$1 is null or ...`
-    // hides which index applies and defeats generic plans. Keyset pagination:
-    // "older than the cursor" stays fast on page 1000, where OFFSET would
-    // scan and throw away every earlier row.
-    let mut query = QueryBuilder::<Postgres>::new(concat!(
-        "--sql list jobs\nselect ",
-        job_columns!(),
-        " from jobs where true"
+    match (&filter.group_key, &filter.queue) {
+        (Some(_), None) => {
+            return Err(CoreError::validation("group_key needs queue"));
+        }
+        (Some(group), Some(_)) => validate_group_key(group)?,
+        (None, _) => {}
+    }
+    let mut query = QueryBuilder::<Postgres>::new("--sql list jobs\n");
+    if filter.group_key.is_some() && filter.state.is_none() {
+        // the group index is ordered within each state: read one page per state and
+        // merge, instead of sorting the whole group
+        query.push("select page.* from unnest(").push_bind(
+            JobState::ALL
+                .iter()
+                .map(|state| state.as_str())
+                .collect::<Vec<_>>(),
+        );
+        query.push("::text[]) as s(name) cross join lateral (");
+        push_page(&mut query, &filter);
+        query.push(") page order by created_at desc, id desc limit ");
+        query.push_bind(i64::from(filter.effective_limit()));
+    } else {
+        push_page(&mut query, &filter);
+    }
+    let rows: Vec<JobRow> = query.build_query_as().fetch_all(pool).await.map_err(db)?;
+    into_jobs(rows)
+}
+
+/// One page of jobs. Only the filters present go into the WHERE clause: `$1 is null
+/// or ...` hides which index applies and defeats generic plans. Keyset pagination:
+/// "older than the cursor" stays fast on page 1000, where OFFSET would scan and throw
+/// away every earlier row.
+fn push_page(query: &mut QueryBuilder<Postgres>, filter: &ListFilter) {
+    query.push(concat!(
+        "select ",
+        job_columns!("j."),
+        " from jobs j where true"
     ));
     if let Some(queue) = &filter.queue {
-        query.push(" and queue = ").push_bind(queue);
+        query.push(" and j.queue = ").push_bind(queue.clone());
     }
-    if let Some(state) = filter.state {
-        query.push(" and state = ").push_bind(state.as_str());
+    if let Some(group) = &filter.group_key {
+        query.push(" and j.group_key = ").push_bind(group.clone());
+    }
+    match filter.state {
+        Some(state) => {
+            query.push(" and j.state = ").push_bind(state.as_str());
+        }
+        None if filter.group_key.is_some() => {
+            query.push(" and j.state = s.name");
+        }
+        None => {}
     }
     if let Some(before) = filter.before {
         query
-            .push(" and (created_at, id) < (")
+            .push(" and (j.created_at, j.id) < (")
             .push_bind(before.created_at)
             .push(", ")
             .push_bind(before.id)
             .push(")");
     }
     query
-        .push(" order by created_at desc, id desc limit ")
+        .push(" order by j.created_at desc, j.id desc limit ")
         .push_bind(i64::from(filter.effective_limit()));
-    let rows: Vec<JobRow> = query.build_query_as().fetch_all(pool).await.map_err(db)?;
-    into_jobs(rows)
 }
 
 pub(crate) async fn cancel(pool: &PgPool, id: Uuid) -> Result<Job> {

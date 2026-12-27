@@ -1,16 +1,16 @@
 use std::time::Duration;
 
 use conveyor_core::{
-    Attempt, ClaimRequest, CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, Heartbeat, Job,
-    JobStore, Lease, ListFilter, NewCronSchedule, NewJob, QueueGauges, QueueStats, Result,
-    RetryPolicy, WorkerSession,
+    Attempt, ClaimRequest, CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, GroupChange,
+    GroupStats, Heartbeat, Job, JobStore, Lease, ListFilter, NewCronSchedule, NewJob, QueueGauges,
+    QueueStats, Result, RetryPolicy, WorkerSession,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::listener::NOTIFY_CHANNEL;
-use crate::{attempts, batch, claim, enqueue, jobs, lease, presence, schedules};
+use crate::{attempts, batch, claim, enqueue, groups, jobs, lease, presence, schedules};
 
 #[derive(Clone)]
 pub struct PgJobStore {
@@ -108,6 +108,18 @@ impl JobStore for PgJobStore {
 
     async fn requeue_dead(&self, id: Uuid) -> Result<Job> {
         jobs::requeue_dead(&self.pool, id).await
+    }
+
+    async fn group_stats(&self, queue: &str, group: &str) -> Result<GroupStats> {
+        groups::stats(&self.pool, queue, group).await
+    }
+
+    async fn cancel_group(&self, queue: &str, group: &str) -> Result<GroupChange> {
+        groups::cancel(&self.pool, queue, group).await
+    }
+
+    async fn retry_group(&self, queue: &str, group: &str) -> Result<GroupChange> {
+        groups::retry(&self.pool, queue, group).await
     }
 
     async fn reap_expired(&self, policy: &RetryPolicy, limit: u32) -> Result<u64> {

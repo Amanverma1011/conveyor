@@ -9,6 +9,7 @@ mod attempts;
 mod batch;
 mod claim;
 mod enqueue;
+mod groups;
 mod jobs;
 mod lease;
 mod legacy_cron;

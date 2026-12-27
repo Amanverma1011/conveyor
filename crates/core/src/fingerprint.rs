@@ -15,10 +15,14 @@ pub(crate) fn of(job: &NewJob) -> String {
     canonical(&job.payload, &mut text);
     let run_at = job.run_at.map(time::OffsetDateTime::unix_timestamp_nanos);
     let delay = job.delay.map(|d| d.as_nanos());
-    let request = format!(
+    let mut request = format!(
         "{:?}|{}|{}|{}|{run_at:?}|{delay:?}|{text}",
         job.kind, job.priority, job.max_attempts, job.timeout_secs
     );
+    // added only when set, so keys stored before groups existed still match
+    if let Some(group) = &job.group_key {
+        let _ = write!(request, "|{group:?}");
+    }
     let mut hex = String::with_capacity(64);
     for byte in Sha256::digest(request) {
         // writing to a String cannot fail
@@ -83,6 +87,7 @@ mod tests {
             job().max_attempts(2),
             job().timeout_secs(9),
             job().delay(Duration::from_secs(1)),
+            job().group_key("g"),
             job().run_at(time::OffsetDateTime::UNIX_EPOCH),
         ] {
             assert_ne!(of(&other), base, "{other:?}");

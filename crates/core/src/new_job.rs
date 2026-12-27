@@ -8,6 +8,7 @@ use time::OffsetDateTime;
 
 use crate::error::{CoreError, Result};
 use crate::fingerprint;
+use crate::group::validate_group_key;
 use crate::job::limits;
 
 /// A request to enqueue a job. Build it with [`NewJob::new`] and the setters, then
@@ -29,6 +30,9 @@ pub struct NewJob {
     #[serde(default)]
     pub delay: Option<std::time::Duration>,
     pub idempotency_key: Option<String>,
+    /// Tenant, campaign or event the job belongs to, for acting on all of them at once.
+    #[serde(default)]
+    pub group_key: Option<String>,
 }
 
 impl NewJob {
@@ -47,6 +51,7 @@ impl NewJob {
             run_at: None,
             delay: None,
             idempotency_key: None,
+            group_key: None,
         }
     }
 
@@ -86,6 +91,12 @@ impl NewJob {
         self
     }
 
+    #[must_use]
+    pub fn group_key(mut self, key: impl Into<String>) -> Self {
+        self.group_key = Some(key.into());
+        self
+    }
+
     /// Checks every field against [`limits`]. Stores call this before writing, so
     /// invalid input never reaches SQL.
     pub fn validate(&self) -> Result<()> {
@@ -105,6 +116,9 @@ impl NewJob {
         self.validate_start()?;
         if let Some(key) = &self.idempotency_key {
             validate_idempotency_key(key)?;
+        }
+        if let Some(key) = &self.group_key {
+            validate_group_key(key)?;
         }
         validate_payload(&self.payload)
     }

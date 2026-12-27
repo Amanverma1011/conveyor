@@ -8,6 +8,7 @@ use crate::attempt::Attempt;
 use crate::claim::ClaimRequest;
 use crate::cron_schedule::{CronSchedule, NewCronSchedule};
 use crate::error::Result;
+use crate::group::{GroupChange, GroupStats};
 use crate::job::{EnqueueOutcome, Heartbeat, Job, Lease, ListFilter};
 use crate::new_job::NewJob;
 use crate::presence::WorkerSession;
@@ -100,6 +101,28 @@ pub trait JobStore: Send + Sync + 'static {
 
     /// Moves a dead job back to `available` with a fresh attempt budget.
     fn requeue_dead(&self, id: Uuid) -> impl Future<Output = Result<Job>> + Send;
+
+    /// Counts the jobs of one group by state.
+    fn group_stats(
+        &self,
+        queue: &str,
+        group: &str,
+    ) -> impl Future<Output = Result<GroupStats>> + Send;
+
+    /// [`JobStore::cancel`] for every job of a group, a bounded number per call.
+    fn cancel_group(
+        &self,
+        queue: &str,
+        group: &str,
+    ) -> impl Future<Output = Result<GroupChange>> + Send;
+
+    /// [`JobStore::requeue_dead`] for every dead job of a group, a bounded number per
+    /// call.
+    fn retry_group(
+        &self,
+        queue: &str,
+        group: &str,
+    ) -> impl Future<Output = Result<GroupChange>> + Send;
 
     /// Takes back up to `limit` running jobs whose lease expired (crashed or stuck
     /// workers) and retries or buries them according to `policy`.

@@ -14,6 +14,7 @@ mod cron_zone;
 mod cursor;
 mod error;
 mod fingerprint;
+mod group;
 mod job;
 mod new_job;
 mod presence;
@@ -28,6 +29,7 @@ pub use cron_schedule::{
 };
 pub use cursor::Cursor;
 pub use error::{CoreError, Result};
+pub use group::{GroupChange, GroupStats, validate_group_key};
 pub use job::{EnqueueOutcome, Heartbeat, Job, JobState, Lease, ListFilter, limits};
 pub use new_job::{NewJob, validate_queue_name};
 pub use presence::{Transport, WorkerSession};
