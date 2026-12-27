@@ -1,0 +1,9 @@
+# The owner is asked to review every pull request.
+* @Amanverma1011
+
+# Paths where a mistake costs most, listed so they stay owned if others are added above.
+/.github/                     @Amanverma1011
+/crates/postgres/migrations/  @Amanverma1011
+/deploy/                      @Amanverma1011
+/AGENTS.md                    @Amanverma1011
+/SECURITY.md                  @Amanverma1011
