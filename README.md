@@ -46,7 +46,7 @@ them.
 
 Delivery is **at-least-once**: a job can run twice if a worker finishes the work and
 then dies before recording it. Handlers should be idempotent, the same contract as
-SQS, Sidekiq and Celery. [DECISIONS.md](docs/DECISIONS.md#adr-001) explains why
+Sidekiq and Celery. [DECISIONS.md](docs/DECISIONS.md#adr-001) explains why
 exactly-once is impossible here and what fencing does buy.
 
 ## Benchmarks
@@ -54,7 +54,9 @@ exactly-once is impossible here and what fencing does buy.
 Measured with `conveyor bench` on a Ryzen 5 7535HS laptop (6 cores, 12 threads,
 15 GB, Windows 11), Postgres 18 with default settings on the same machine, release
 build, a fresh database per run. Every run also checks that every job succeeded on
-its first attempt (no duplicate execution).
+its first attempt (no duplicate execution). These runs predate the oldest-first share of
+each claim ([ADR-020](docs/DECISIONS.md#adr-020)); with it, a drain of empty jobs measured about
+15% slower side by side.
 
 | Measurement (two runs) | Result |
 |---|---|
@@ -143,15 +145,17 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Quality gates
 
 - `clippy::pedantic` with warnings as errors, `unsafe_code = "forbid"`
-- 79 tests: 35 unit and doc tests (domain rules, cron weekday translation, the
-  WebSocket protocol), and 44 integration tests against real Postgres. They cover
+- 117 tests: 52 unit and doc tests (domain rules, cron evaluation and timezones, the
+  WebSocket protocol), and 65 integration tests against real Postgres. They cover
   concurrent claims, lease fencing, crash recovery within seconds, idempotency
-  races, cron exactly-once across 8 schedulers, handler panics, timeouts, stuck
-  heartbeats and graceful drain; 8 go through the HTTP router and 6 through real
+  races, cron exactly-once across 8 schedulers, cancellation, handler panics, timeouts,
+  stuck heartbeats and graceful drain, some of them through the HTTP router and real
   WebSocket connections.
 - CI: fmt, clippy, tests on Postgres 18, a benchmark smoke run, `cargo-deny`
-  (advisories and licenses), gitleaks, CodeQL, kubeconform on the rendered
-  manifests, and a Docker build.
+  (advisories, licenses and sources), kubeconform on the rendered manifests, and a
+  Docker build.
+- Separate workflows: CodeQL, gitleaks, a review of new dependencies, and Renovate for
+  updates.
 
 ## Docs
 
@@ -162,9 +166,15 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | [DECISIONS](docs/DECISIONS.md) | Each design choice, the alternatives, and the numbers behind it |
 | [SETUP](docs/SETUP.md) | Local development and tests |
 | [DEPLOY](docs/DEPLOY.md) | Kubernetes, KEDA, production checklist |
-| [USAGE](docs/USAGE.md) | HTTP API reference and configuration |
+| [USAGE](docs/USAGE.md) | HTTP API, writing handlers, WebSocket protocol, configuration |
 | [INTERVIEW](docs/INTERVIEW.md) | How to explain this project, with likely questions and answers |
+| [CHANGELOG](CHANGELOG.md) | What changed |
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT
+[MIT](LICENSE)
