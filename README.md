@@ -4,8 +4,8 @@ A durable background-job queue written in Rust, using only PostgreSQL for coordi
 
 You enqueue a job over HTTP ("send this email", "build this report at 2 AM") and a
 pool of workers runs it. Jobs are retried with backoff when they fail. If a worker
-crashes, its job is taken back and retried; nothing is silently lost. Workers
-autoscale on Kubernetes with queue depth.
+crashes, its job is taken back and retried; nothing is silently lost. On
+Kubernetes, workers autoscale on CPU or, with KEDA, on queue depth.
 
 The only infrastructure is Postgres. There's no Redis, no Kafka and no ZooKeeper, and
 no leader election is needed.
@@ -71,10 +71,11 @@ each made empty jobs about 15% slower.
 This laptop is noisy: the same drain configuration measured anywhere from 2,600
 to 11,500 jobs/s across runs on the same day, so these numbers show the order of
 magnitude, not a precise figure, and a scaling curve from it would be fiction.
-Throughput is bounded by the database's commit rate, since each completion is its
-own committed `UPDATE`. For real jobs (an HTTP call, a few ms to seconds) the
+Throughput is bounded by the database's commit rate. Completions that arrive together
+share a commit since these runs, which made the drain about 50% faster on a 2-core Linux
+machine ([ADR-029](docs/DECISIONS.md)). For real jobs (an HTTP call, a few ms to seconds) the
 worker side dominates. [DECISIONS.md](docs/DECISIONS.md#adr-007) covers the next
-steps: batched acks, `synchronous_commit = off` for the jobs table, and
+steps: `synchronous_commit = off` for the jobs table, and
 partitioning.
 
 ## Quick start
@@ -90,7 +91,7 @@ curl -X POST localhost:8080/v1/jobs \
 curl localhost:8080/v1/queues/default/stats -H 'authorization: Bearer dev-token'
 ```
 
-Without Docker, see [docs/SETUP.md](docs/SETUP.md). For Kubernetes (kind + KEDA), see
+Without Docker, see [docs/SETUP.md](docs/SETUP.md). For Kubernetes, see
 [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Using it as a library
@@ -109,9 +110,25 @@ spawn_wakeup_listener(pool, "emails".into(), worker.wake_handle());
 worker.run(shutdown_token).await;                        // drains on SIGTERM
 ```
 
-Not in Rust? Connect a worker over the WebSocket protocol at
-`GET /v1/workers/connect` ([USAGE](docs/USAGE.md#workers-in-other-languages-websocket));
-[examples/ts-worker](examples/ts-worker) is a dependency-free TypeScript worker.
+## Dashboard
+
+Open http://localhost:8080/ui and log in with `dev-token`. It shows queues, workers, jobs with
+every attempt, and schedules, live. Dead jobs can be retried or cancelled there, one by one or
+together. More in [USAGE](docs/USAGE.md#dashboard).
+
+## Using it from another service
+
+A service that does not share the database needs only the URL of the API and an
+[API key](docs/USAGE.md#api-keys):
+
+| | Enqueue | Run jobs |
+|---|---|---|
+| Rust: [conveyor-client](crates/client) | yes | over a WebSocket |
+| TypeScript: [conveyor-sdk](sdk/typescript) | anywhere with `fetch` | over a WebSocket, on Node and Bun |
+| Edge functions: [sample](examples/edge) | with the TypeScript SDK | conveyor [calls them over HTTPS](docs/USAGE.md#http-delivery), signed |
+| Anything else | [HTTP API](docs/USAGE.md#http-api) | [WebSocket protocol](docs/USAGE.md#workers-in-other-languages-websocket) |
+
+Both SDKs pass the same test against a real server: `crates/e2e/tests/conformance.rs`.
 
 ## Architecture
 
@@ -120,12 +137,12 @@ flowchart LR
     C[Clients] -->|HTTP /v1| API
     subgraph K8s[Kubernetes]
         API[conveyor-api<br/>Axum, HPA on CPU<br/>+ maintenance loop]
-        W[conveyor-worker<br/>KEDA on queue depth]
+        W[conveyor-worker<br/>HPA on CPU, or KEDA<br/>on queue depth]
     end
     API -->|enqueue + NOTIFY| PG[(PostgreSQL)]
     W -->|claim SKIP LOCKED<br/>heartbeat, complete| PG
     PG -.->|LISTEN| W
-    KEDA[KEDA] -->|count ready jobs| PG
+    KEDA[KEDA, optional] -->|count ready jobs| PG
     KEDA -->|scale| W
 ```
 
@@ -133,11 +150,14 @@ The code follows ports and adapters (hexagonal), as a Cargo workspace:
 
 | Crate | Responsibility | Depends on |
 |---|---|---|
-| `conveyor-core` | Job model, validation, retry policy, cron, the `JobStore` trait. **No IO.** | nothing |
+| `conveyor-protocol` | Message types of the HTTP API and the worker WebSocket, input limits. **No IO.** | nothing |
+| `conveyor-core` | Job model, validation, retry policy, cron, the `JobStore` trait. **No IO.** | protocol |
 | `conveyor-postgres` | `JobStore` on Postgres: SQL, migrations, `LISTEN` | core |
 | `conveyor-runtime` | Worker loop, heartbeats, timeouts, graceful drain; maintenance loop | core |
-| `conveyor-api` | Axum router, DTOs, error mapping, auth, WebSocket worker sessions | core |
-| `conveyor` (cli) | Wires it together: `migrate`, `serve`, `work`, `bench` | all |
+| `conveyor-delivery` | Handler that sends jobs, signed, to HTTPS endpoints | core, runtime |
+| `conveyor-api` | Axum router, DTOs, error mapping, auth, WebSocket worker sessions, dashboard | core, protocol |
+| `conveyor-client` | Rust SDK: enqueue over HTTP, run jobs over a WebSocket | protocol |
+| `conveyor` (cli) | Wires it together: `migrate`, `serve`, `work`, `keys`, `bench` | all |
 | `conveyor-e2e` | Integration tests against real Postgres | all |
 
 The runtime and the API don't know Postgres exists. Swapping the store, or adding an
@@ -148,15 +168,17 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Quality gates
 
 - `clippy::pedantic` with warnings as errors, `unsafe_code = "forbid"`
-- 139 tests: 56 unit and doc tests (domain rules, cron evaluation and timezones, the
-  WebSocket protocol), and 83 integration tests against real Postgres. They cover
+- 189 tests: 71 unit and doc tests (domain rules, cron evaluation and timezones, the
+  WebSocket protocol, which addresses are private), and 118 integration tests against real
+  Postgres. They cover
   concurrent claims, lease fencing, crash recovery within seconds, idempotency
   races, cron exactly-once across 8 schedulers, cancellation, limits and pauses across workers, handler panics, timeouts,
   stuck heartbeats and graceful drain, some of them through the HTTP router and real
-  WebSocket connections.
-- CI: fmt, clippy, tests on Postgres 18, a benchmark smoke run, `cargo-deny`
-  (advisories, licenses and sources), kubeconform on the rendered manifests, and a
-  Docker build.
+  WebSocket connections. One suite runs every SDK against a real server.
+- CI: fmt, clippy, tests on Postgres 18 and 19, a benchmark smoke run, `cargo-deny`
+  (advisories, licenses and sources), kubeconform on the rendered manifests, a
+  Docker build, and a deployment to a kind cluster that is checked from the outside: a killed
+  worker, a rolling update with an open WebSocket, scaling with KEDA.
 - Separate workflows: CodeQL, gitleaks, a review of new dependencies, and Renovate for
   updates.
 
@@ -168,7 +190,7 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Components, job lifecycle, sequence diagrams, schema, Kubernetes topology |
 | [DECISIONS](docs/DECISIONS.md) | Each design choice, the alternatives, and the numbers behind it |
 | [SETUP](docs/SETUP.md) | Local development and tests |
-| [DEPLOY](docs/DEPLOY.md) | Kubernetes, KEDA, production checklist |
+| [DEPLOY](docs/DEPLOY.md) | Kubernetes, autoscaling, production checklist |
 | [USAGE](docs/USAGE.md) | HTTP API, writing handlers, WebSocket protocol, configuration |
 | [INTERVIEW](docs/INTERVIEW.md) | How to explain this project, with likely questions and answers |
 | [CHANGELOG](CHANGELOG.md) | What changed |

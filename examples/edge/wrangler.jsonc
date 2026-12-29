@@ -1,0 +1,11 @@
+{
+  "name": "conveyor-edge-sample",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "vars": {
+    // the public URL of the conveyor API
+    "CONVEYOR_URL": "http://localhost:8080"
+  }
+  // CONVEYOR_API_KEY and DELIVERY_SECRET are secrets: put them in .dev.vars for local runs
+  // and set them with `wrangler secret put` before a deploy
+}

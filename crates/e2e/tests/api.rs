@@ -4,10 +4,10 @@ use std::collections::HashSet;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use conveyor_api::JobPage;
 use conveyor_core::{JobStore, NewJob};
 use conveyor_e2e::http::{app, call};
 use conveyor_e2e::{LEASE, queue};
+use conveyor_protocol::JobPage;
 use serde_json::json;
 use tower::ServiceExt;
 

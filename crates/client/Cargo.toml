@@ -1,0 +1,33 @@
+[package]
+name = "conveyor-client"
+description = "Rust client for the conveyor job queue: enqueue over HTTP and run jobs over a WebSocket."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+conveyor-protocol.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+serde = { workspace = true }
+
+[lints]
+workspace = true

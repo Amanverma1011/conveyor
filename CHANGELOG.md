@@ -16,8 +16,9 @@ Nothing has been released yet: there is no version tag, and the workspace versio
   jobs, idempotency keys, cron schedules, queue stats and Prometheus metrics.
 - The `conveyor` binary with `migrate`, `serve`, `work` and `bench`, a container image,
   a Compose file, and Kubernetes manifests with autoscaling on queue depth.
-- Workers in any language over a WebSocket at `GET /v1/workers/connect`, with a sample
-  TypeScript worker in `examples/ts-worker`.
+- Workers in any language over a WebSocket at `GET /v1/workers/connect`.
+- SDKs for Rust (`crates/client`) and TypeScript (`sdk/typescript`), with samples.
+- Jobs delivered over HTTPS to configured endpoints, signed (`--endpoints-file`).
 - `POST /v1/jobs/batch`: up to 500 jobs, all or none.
 - `enqueue_in`: enqueue from Rust inside your own transaction.
 - Cancelling a running job. The API answers `202` and the worker stops the handler at
@@ -32,12 +33,33 @@ Nothing has been released yet: there is no version tag, and the workspace versio
   pause all jobs of a group.
 - Pausing a queue, a kind or a group while workers run, and `conveyor_queue_paused`.
 - Limits per kind over all workers: rate with burst, and jobs running at once.
+- API keys with a role (`producer`, `worker`, `admin`), optional queue limits and a request
+  rate: `conveyor keys` and `/v1/keys`. `CONVEYOR_API_TOKEN` is now the root token.
+- Dashboard at `/ui`: live queues, job search, attempts, workers and schedules, with retry,
+  cancel, pause, resume and run now.
+- `jitter_secs` for schedules, and routes to pause, resume and run them.
+- `kind` as a filter when listing jobs.
+- Kubernetes: a KEDA component, a production overlay with an Ingress and a Gateway route, and
+  `deploy/smoke-test.mts`, which checks a running deployment.
+- `--socket-*` settings for the timings of worker connections.
+- On the worker WebSocket, `drain` from the worker and `retry_after_secs` in an `ack`.
 - Alert rules and dashboard queries in `deploy/monitoring`.
 - `cargo docker-build` and `cargo docker-push`, an `.env.example`, and a dependency
   layer in the image build.
 
 ### Changed
 
+- **Breaking:** `serve` does not start without a root token or an admin key. For local
+  development, `--dev-no-auth` turns authentication off.
+- **Breaking:** on the worker WebSocket the worker sends `ping` and the server answers with
+  `pong`.
+- **Breaking:** the base manifests scale workers on CPU and need no add-on. To keep scaling on
+  queue depth, add `deploy/k8s/components/keda` and delete the HPA `conveyor-worker`. Pods open
+  at most 10 database connections, and the maximums are 6 API pods and 10 workers.
+- Completions that arrive together are written in one statement.
+- The succeeded count in queue stats comes from counters instead of reading the jobs.
+- Cancelling a dead job is allowed and takes it off the dead list. It was a `409`.
+- A job reaches an idle WebSocket worker as soon as it is enqueued, not at the next poll.
 - **Breaking:** an idempotency key reused for a different request returns `409` instead
   of the first job.
 - **Breaking:** `/metrics` is served only on `--metrics-bind` (default `0.0.0.0:9090`),

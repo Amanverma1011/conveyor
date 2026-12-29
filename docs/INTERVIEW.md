@@ -8,7 +8,7 @@
 > Workers claim jobs with `SELECT FOR UPDATE SKIP LOCKED`, hold a lease with a fencing
 > token, and heartbeat it. If a worker crashes, the lease expires and the job is
 > retried elsewhere, and a stale worker that wakes up late can't overwrite the
-> result. It runs on Kubernetes with workers autoscaled by KEDA on queue depth. On my
+> result. It runs on Kubernetes with workers autoscaled on queue depth (KEDA) or CPU. On my
 > laptop it drains about 11,000 jobs a second with under 5 ms p99 pickup latency, and the
 > benchmark verifies zero duplicate executions."
 
@@ -68,13 +68,14 @@ job id as an idempotency key downstream. That's the same contract as Sidekiq.
 Transactional enqueue (the job commits with the order or not at all), one less
 stateful system, and SQL for debugging. The cost is a throughput ceiling around
 the database's commit rate. I measured where it flattens, about 10–12k jobs/s on a
-laptop, and I know the next four steps (ADR-007): batch completions,
+laptop, and I know the next steps (ADR-007), after batching completions (ADR-029):
 `synchronous_commit = off` for completions only, moving finished rows out of the hot
 table, sharding queues across databases. Past ~50k/s I'd use Kafka.
 
 ### 6. How does it scale on Kubernetes?
-API: stateless, HPA on CPU. Workers: KEDA scales on `count(*)` of ready jobs, served
-by a partial index, targeting 200 per replica. Not CPU, because I/O-bound workers
+API: stateless, HPA on CPU. Workers: an HPA on CPU in the base manifests, because it works in
+any cluster, and as an option KEDA, which scales on `count(*)` of ready jobs, served
+by a partial index, targeting 200 per replica. That is the better signal than CPU, because I/O-bound workers
 sit at low CPU while the backlog grows. Scale up fast (100% per 15 s), down slowly
 (25% per minute after 2 minutes) to avoid flapping.
 
@@ -109,8 +110,9 @@ behalf, keeps the lease tokens and renews them, and sends jobs by id and attempt
 the worker acks. Writes still go through the token, so fencing is unchanged and a
 stale ack is rejected. Application-level ping/pong closes a silent socket in 2.5 s
 and its jobs are retried at once; credits bound unacked jobs; a reconnect with the
-same worker id replaces the old session. *Proof:* `tests/sockets.rs` and
-`examples/ts-worker` (ADR-016).
+same worker id replaces the old session. *Proof:* `tests/sockets.rs`
+(ADR-016). For TypeScript and Rust the SDKs do this; one conformance test runs both
+through the same scenarios, a server restart included (ADR-027).
 
 ### 12. How do you cancel a job that is already running?
 The server can't reach into a worker, and clearing the lease would look like a crash. So
@@ -137,6 +139,31 @@ They fail without the lock. With the row lock taken out of the claim, 22 jobs ra
 limit of 7 and 116 started where 91 were allowed. The claims start behind a barrier, each
 from a store of its own, like separate processes.
 
+### 16. How are API clients authenticated?
+With keys that have a role and, if wanted, a list of queues. The database holds only a hash,
+so a stolen backup opens nothing. Each replica caches a key for five seconds, which keeps
+the check off the hot path and bounds how long a revoked key still works; an open worker
+connection is checked again every five seconds. *Proof:* `tests/access.rs` calls every
+route with every role (ADR-026).
+
+### 17. How do you run a job on a platform without long-lived connections?
+conveyor sends it over HTTPS, signed with HMAC and a timestamp. The dangerous part is making
+the queue call arbitrary hosts, so endpoints are configured per job kind and never come from
+the payload, and the resolved address is checked and then used for the connection. *Proof:*
+`tests/delivery.rs`, and the address list in `crates/delivery/src/address.rs` (ADR-028).
+
+### 18. How does the dashboard stay live without missing a change?
+It sends state, not events. Once a second the server renders what is in the database and sends
+it if it differs from what the browser has. Following a "last seen" id or time would miss a
+transaction that started earlier and committed later. *Proof:* `tests/dashboard.rs` commits a job
+late and sees it arrive (ADR-030).
+
+### 19. How do you complete many jobs in one statement without breaking fencing?
+Every row is checked against its own lease token, and the statement returns the ids it
+completed; the others are reported as lost. Rows that someone else has locked are skipped and
+completed one by one, because waiting for a lock while holding many invites deadlocks. *Proof:*
+`tests/operator.rs` (ADR-029).
+
 ## Code-quality talking points
 
 - **Hexagonal layout.** The `JobStore` trait lives in `core`; the runtime and API are
@@ -159,7 +186,7 @@ from a store of its own, like separate processes.
 
 | Question | Answer |
 |---|---|
-| What breaks first at 10x load? | Commit rate on completions. Fix: batch acks, async commit for acks |
+| What breaks first at 10x load? | Commit rate on completions. Completions are already batched; next is async commit for them |
 | What if Postgres goes down? | API returns 503, readiness fails, workers back off; liveness stays green so pods aren't restarted. Nothing is lost: all state is in Postgres. HA comes from a managed primary/standby |
 | Table bloat? | Each job is updated 2–3 times. Autovacuum at 2% for `jobs`, partial indexes so the claim path ignores dead history, batched purge after retention |
 | A poison job that always crashes the worker process? | It burns its attempts via lease expiry and ends up dead, visible in `conveyor_queue_dead`. In-process panics are already caught |
@@ -172,8 +199,6 @@ from a store of its own, like separate processes.
 
 None of this exists yet.
 
-1. Batched completions plus async commit, measured with `conveyor bench` on a quieter
-   machine than a laptop (drain measured at 10.4k–11.5k jobs/s here, but runs vary).
-2. A live dashboard over WebSocket: stats coalesced into 1 s windows, catch-up then
-   live, with replay that tolerates late commits.
-3. Job dependencies (run B after A) via a `depends_on` column.
+1. Async commit for completions, measured with `conveyor bench` on a quieter machine than a
+   laptop.
+2. Job dependencies (run B after A) via a `depends_on` column.

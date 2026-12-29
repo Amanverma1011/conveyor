@@ -8,7 +8,7 @@ use futures_util::stream::SplitStream;
 
 use super::WorkerSocketConfig;
 use super::frames::Close;
-use super::protocol::{ClientMessage, PROTOCOL_VERSION, close};
+use conveyor_protocol::ws::{ClientMessage, PROTOCOL_VERSION, close};
 
 const MAX_WORKER_ID_LEN: usize = 128;
 const MAX_KINDS: usize = 100;

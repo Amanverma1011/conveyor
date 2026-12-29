@@ -1,0 +1,17 @@
+{
+  "name": "conveyor-edge-sample",
+  "private": true,
+  "type": "module",
+  "description": "An edge function that enqueues jobs and runs the ones conveyor delivers to it",
+  "scripts": {
+    "dev": "npx wrangler@4 dev",
+    "deploy": "npx wrangler@4 deploy",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "conveyor-sdk": "file:../../sdk/typescript"
+  },
+  "devDependencies": {
+    "typescript": "^7.1"
+  }
+}

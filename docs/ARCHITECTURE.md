@@ -9,13 +9,13 @@ flowchart TB
         OPS[On-call / admin]
     end
 
-    subgraph API["conveyor-api pods (2–10, HPA on CPU)"]
+    subgraph API["conveyor-api pods (2–6, HPA on CPU)"]
         R[Axum router<br/>auth, limits, request ids]
         WS[Worker sockets<br/>claim · renew · ack for remote workers]
         M[Maintenance loop<br/>reaper · cron · purge · gauges]
     end
 
-    subgraph WRK["conveyor-worker pods (1–20, KEDA on queue depth)"]
+    subgraph WRK["conveyor-worker pods (autoscaled)"]
         CL[Claim loop]
         H1[Handler task]
         H2[Handler task]
@@ -24,7 +24,7 @@ flowchart TB
 
     PG[(PostgreSQL<br/>jobs · job_attempts · schedules<br/>worker_sessions · pauses · limits)]
     PROM[Prometheus]
-    KEDA[KEDA]
+    KEDA[KEDA, optional]
 
     TSW[Workers in other languages] <-->|WebSocket /v1/workers/connect| WS
     WS --> PG
@@ -281,13 +281,15 @@ kind_limits (
 | `jobs_created_idx (created_at desc, id desc)` | unfiltered admin listing, keyset pagination | |
 | `jobs_state_created_idx (state, created_at desc, id desc)` | listing by state (`?state=dead`), running gauge, finished counts on request | |
 | `jobs_queue_created_idx (queue, created_at desc, id desc)` | listing by queue | |
+| `jobs_kind_created_idx (queue, kind, created_at desc, id desc)` | listing by kind | |
+| `jobs_cancelled_queue_idx (queue) WHERE state='cancelled'` | cancelled count, index-only | |
 | `jobs_dead_queue_idx (queue) WHERE state='dead'` | dead gauge, index-only | Dead rows are few next to succeeded ones |
 
 The maintenance loop exports gauges once a second per API replica, so they count
 live states only (`gauges`): 0.8 ms with 1,000,000 succeeded rows in the queue,
-where the old single-scan query took 324 ms. Succeeded and cancelled totals grow
-with retention and are counted only when `GET /v1/queues/{queue}/stats` asks
-(184 ms on the same table). The list query adds only the filters present to its
+where the old single-scan query took 324 ms. Succeeded jobs are many, so triggers count
+them in `attempt_totals` and `GET /v1/queues/{queue}/stats` reads the count: 0.1 ms with
+980,000 of them, where counting the rows took 76 ms (PostgreSQL 18, Linux, 2 cores). The list query adds only the filters present to its
 `WHERE` clause, so `?state=dead` uses `jobs_state_created_idx` (0.08 ms, was
 219 ms). Measured with `EXPLAIN ANALYZE` on PostgreSQL 18, Ryzen 5 7535HS,
 Windows 11.
@@ -311,8 +313,8 @@ sequenceDiagram
     P-->>S: jobs with lease tokens (kept here)
     S-->>W: job {job_id, attempt, kind, payload}
     loop every second
-        S-->>W: ping {t}
-        W->>S: pong {t}
+        W->>S: ping {t}
+        S-->>W: pong {t}
     end
     loop every lease/3
         S->>P: heartbeat (token)
@@ -326,18 +328,44 @@ A session is a task on the API pod that owns the socket. It claims only the kind
 the worker announced and never more than its free credits, keeps each job's lease
 token and renews it, and writes the worker's acks through that token. An ack for
 an attempt the session no longer holds (timed out, or reassigned after a lost
-lease) is dropped. Silence over 2.5 s, a second connection with the same worker
+lease) is dropped. An idle session waits for a notification that jobs are ready in its
+queue, with a poll every second as the safety net. Silence over 2.5 s, a second connection with the same worker
 id, or a full outbound buffer ends the session. Details and close codes are in
 [USAGE](USAGE.md#workers-in-other-languages-websocket) and ADR-016.
+
+## Authentication
+
+Every `/v1` request passes three checks. `authenticate` finds the key by the hash of its
+secret and counts the request against the key's rate. The route's group (producer, worker
+or admin) checks the role. The handler checks the queue: from the path, the body, or the job
+the id points to. A replica trusts a key it has checked for five seconds, so a busy key
+does not add a query to each request; a worker session checks its key every five seconds.
+
+Keys live in the table `api_keys` (id, name, role, queues, rate_per_sec, key_hash unique,
+created_at, last_used_at, revoked_at).
+
+## Dashboard
+
+`crates/api/src/ui` renders HTML from templates that are compiled into the binary, with one
+stylesheet and one small script. There is no build step and nothing is loaded from elsewhere.
+
+Each page has a part that changes. The page is sent with it filled in, together with a hash of
+it. The script then opens a WebSocket and names the page and the hash. Once a second the server
+renders that part from the database and sends it if its hash is new. The numbers of all queues
+are read at most once a second per replica and shared by everyone who looks.
+
+The browser holds a random session token in an `HttpOnly` cookie; `dashboard_sessions` holds its
+hash. Forms and WebSockets are accepted only from the dashboard's own origin.
 
 ## Kubernetes topology
 
 | Object | Purpose |
 |---|---|
 | `Deployment conveyor-api` (2+ replicas) | API + maintenance. `initContainer` runs `conveyor migrate` (advisory-locked). Rolling update with `maxUnavailable: 0`, `preStop` sleep so endpoints drain first |
-| `HPA conveyor-api` | CPU 70%, 2–10 replicas |
+| `HPA conveyor-api` | CPU 70%, 2–6 replicas |
 | `Deployment conveyor-worker` | `terminationGracePeriodSeconds: 35` > drain grace (25 s) |
-| `ScaledObject conveyor-worker` (KEDA) | Replicas = ready jobs / 200, 1–20; scale up fast, down slowly |
+| `HPA conveyor-worker` | CPU 70%, 2–10 replicas. Works in any cluster |
+| `ScaledObject conveyor-worker` (component `keda`, optional) | Replaces that HPA. Replicas = ready jobs / 200, 1–10; scale up fast, down slowly |
 | `PodDisruptionBudget` ×2 | Node drains never take all API pods or more than 25% of workers |
 | Namespace `pod-security: restricted` | Non-root, no privilege escalation, read-only root FS, all capabilities dropped |
 

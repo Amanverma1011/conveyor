@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Log in{% endblock %}
+{% block body %}
+<main class="narrow">
+  <h1>conveyor</h1>
+  {% if let Some(text) = problem %}<p class="notice bad" role="alert" id="problem">{{ text }}</p>{% endif %}
+  <form method="post" action="/ui/login" class="stack">
+    <label for="key">Admin key</label>
+    <input id="key" name="key" type="password" autocomplete="current-password" required autofocus{% if problem.is_some() %} aria-describedby="problem"{% endif %}>
+    <button>Log in</button>
+  </form>
+  <p class="hint">Create one with <code>conveyor keys create --name you --role admin</code>. A login lasts 12 hours.</p>
+</main>
+{% endblock %}

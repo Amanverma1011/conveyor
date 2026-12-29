@@ -8,14 +8,17 @@
 mod attempts;
 mod batch;
 mod claim;
+mod completions;
 mod controls;
 mod enqueue;
 mod groups;
 mod jobs;
+mod keys;
 mod lease;
 mod legacy_cron;
 mod limits;
 mod listener;
+mod operator;
 mod presence;
 mod rows;
 mod schedules;
@@ -23,7 +26,7 @@ mod stats;
 mod store;
 
 pub use enqueue::enqueue_in;
-pub use listener::{NOTIFY_CHANNEL, spawn_wakeup_listener};
+pub use listener::{NOTIFY_CHANNEL, spawn_listener, spawn_wakeup_listener};
 pub use store::PgJobStore;
 
 use std::time::Duration;

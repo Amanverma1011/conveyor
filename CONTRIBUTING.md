@@ -71,7 +71,7 @@ Target `main` and fill in the template. These checks run:
 
 | Check | What it does |
 |---|---|
-| `ci` | Formatting, clippy, tests on PostgreSQL 18 with a small benchmark, `cargo deny`, Kubernetes manifest validation, image build |
+| `ci` | Formatting, clippy, tests on PostgreSQL 18 and 19, a small benchmark, `cargo deny`, Kubernetes manifest validation, image build, deployment to a kind cluster with a smoke test |
 | `codeql` | Static analysis of the Rust code and the workflows |
 | `secret-scan` | gitleaks over the commits |
 | `dependency-review` | New dependencies with high or critical vulnerabilities, or a license outside the allowed list |

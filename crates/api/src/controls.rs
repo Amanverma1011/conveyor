@@ -3,12 +3,16 @@
 use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::middleware;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use conveyor_core::{GroupChange, GroupStats, JobStore, KindLimit, PauseTarget, QueueControls};
+use conveyor_core::{
+    GroupChange, GroupStats, JobStore, KindLimit, PauseTarget, QueueControls, QueueStats,
+};
 use garde::Validate;
 
 use crate::AppState;
+use crate::auth;
 use crate::dto::LimitRequest;
 use crate::error::ApiResult;
 
@@ -18,6 +22,14 @@ type Queue = Result<Path<String>, PathRejection>;
 type Kind = Result<Path<(String, String)>, PathRejection>;
 /// `/queues/{queue}/groups/{group}/...`
 type Group = Result<Path<(String, String)>, PathRejection>;
+
+async fn queue_stats<S: JobStore>(
+    State(state): State<AppState<S>>,
+    path: Queue,
+) -> ApiResult<Json<QueueStats>> {
+    let Path(queue) = path?;
+    Ok(Json(state.store.stats(&queue).await?))
+}
 
 async fn group_stats<S: JobStore>(
     State(state): State<AppState<S>>,
@@ -132,7 +144,7 @@ async fn delete_limit<S: JobStore>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Every route under `/queues/{queue}` that acts on more than one job.
+/// Every route under `/queues/{queue}`. The queue is checked here, once for all of them.
 pub fn routes<S: JobStore>() -> Router<AppState<S>> {
     let kind = Router::new()
         .route("/pause", post(pause_kind::<S>))
@@ -145,9 +157,11 @@ pub fn routes<S: JobStore>() -> Router<AppState<S>> {
         .route("/pause", post(pause_group::<S>))
         .route("/resume", post(resume_group::<S>));
     Router::new()
+        .route("/stats", get(queue_stats::<S>))
         .route("/controls", get(get_controls::<S>))
         .route("/pause", post(pause_queue::<S>))
         .route("/resume", post(resume_queue::<S>))
         .nest("/kinds/{kind}", kind)
         .nest("/groups/{group}", group)
+        .route_layer(middleware::from_fn(auth::queue_in_path))
 }

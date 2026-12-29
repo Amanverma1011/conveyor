@@ -1,0 +1,19 @@
+[package]
+name = "conveyor-protocol"
+description = "Message types of the conveyor HTTP API and worker WebSocket. No IO."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+garde.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

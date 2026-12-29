@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::error::{CoreError, Result};
-use crate::job::{Job, JobState};
+use conveyor_protocol::JobState;
+
+use crate::job::Job;
 
 /// How an attempt ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

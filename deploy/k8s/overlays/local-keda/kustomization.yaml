@@ -1,0 +1,8 @@
+# The local cluster with workers scaled on queue depth. Install KEDA first.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: conveyor
+resources:
+  - ../local
+components:
+  - ../../components/keda

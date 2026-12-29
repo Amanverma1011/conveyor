@@ -1,0 +1,7 @@
+<form method="get" action="/ui/jobs" class="search" role="search">
+  <label>Queue <select name="queue"><option value="">Any</option>{% for queue in queues %}<option{% if *queue == query.queue %} selected{% endif %}>{{ queue }}</option>{% endfor %}</select></label>
+  <label>State <select name="state"><option value="">Any</option>{% for state in states %}<option value="{{ state }}"{% if state.as_str() == query.state %} selected{% endif %}>{{ state }}</option>{% endfor %}</select></label>
+  <label>Kind <input name="kind" value="{{ query.kind }}" maxlength="128"></label>
+  <label>Group <input name="group" value="{{ query.group }}" maxlength="128"></label>
+  <button>Search</button>
+</form>

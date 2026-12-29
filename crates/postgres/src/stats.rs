@@ -4,7 +4,8 @@
 //! * parked: `jobs_parked_idx` (jobs of paused groups, see `controls`)
 //! * running: `jobs_lease_idx` (partial on `running`, bounded by worker slots)
 //! * dead: `jobs_dead_queue_idx` (partial on `dead`, index-only)
-//! * succeeded, cancelled: `jobs_state_created_idx`, on request only
+//! * cancelled: `jobs_cancelled_queue_idx` (partial, index-only), on request only
+//! * succeeded: counted by triggers in `attempt_totals`, because it is the large one
 
 use conveyor_core::{QueueGauges, QueueStats, Result, validate_queue_name};
 use sqlx::PgPool;
@@ -82,7 +83,8 @@ pub(crate) async fn stats(pool: &PgPool, queue: &str) -> Result<QueueStats> {
         r"
         --sql queue finished counts
         select
-            (select count(*) from jobs where queue = $1 and state = 'succeeded'),
+            (select coalesce(sum(case outcome when 'succeeded' then n else -n end), 0)::bigint
+               from attempt_totals where queue = $1 and outcome in ('succeeded', 'purged')),
             (select count(*) from jobs where queue = $1 and state = 'cancelled')
         ",
     )

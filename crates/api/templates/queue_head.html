@@ -1,0 +1,10 @@
+<p class="links"><a href="/ui/jobs?queue={{ name }}">All jobs</a> <a href="/ui/jobs?queue={{ name }}&amp;state=dead">Dead jobs</a> <a href="/ui/jobs?queue={{ name }}&amp;state=running">Running jobs</a></p>
+<details class="box">
+  <summary>Pause a kind or a group</summary>
+  <form method="post" action="/ui/queues/{{ name }}/pause" class="row">
+    <label>What <select name="scope"><option value="kind">Kind</option><option value="group">Group</option></select></label>
+    <label>Name <input name="name" required maxlength="128"></label>
+    <button>Pause</button>
+  </form>
+  <p class="hint">Jobs already running go on. New jobs can still be enqueued.</p>
+</details>

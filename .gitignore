@@ -1,3 +1,7 @@
 /target
 .env
 *.log
+node_modules/
+/sdk/typescript/dist/
+.dev.vars
+.wrangler/
