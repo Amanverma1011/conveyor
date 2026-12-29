@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use conveyor_api::ws::protocol::close;
 use conveyor_core::{JobState, JobStore};
 use conveyor_e2e::sockets::{close_code, connect, enqueue, hello, next_of, send, server};
 use conveyor_e2e::{queue, wait_for_state};
+use conveyor_protocol::ws::close;
 use serde_json::json;
 
 #[tokio::test]
@@ -217,4 +217,38 @@ async fn cancelling_a_running_job_reaches_the_worker() {
     assert_eq!(cancel["job_id"], id.to_string());
     let job = server.store.get(id).await.unwrap();
     assert_eq!(job.state, JobState::Cancelled);
+}
+
+#[tokio::test]
+async fn a_draining_worker_gets_no_more_jobs() {
+    let server = server().await;
+    let q = queue();
+    let id = enqueue(&server.store, &q).await;
+    let mut socket = connect(&server).await;
+    send(&mut socket, hello("ts-stop", &q, 1)).await;
+    next_of(&mut socket, "job").await;
+    let waiting = enqueue(&server.store, &q).await;
+    send(&mut socket, json!({ "type": "drain" })).await;
+    // the ack frees a credit, which must not bring the next job
+    let ack = json!({ "type": "ack", "job_id": id, "attempt": 1, "outcome": "ok" });
+    send(&mut socket, ack).await;
+    assert_eq!(close_code(&mut socket).await, close::DRAINED);
+    let waiting = server.store.get(waiting).await.unwrap();
+    assert_eq!((waiting.state, waiting.attempt), (JobState::Available, 0));
+}
+
+#[tokio::test]
+async fn a_worker_can_ask_for_a_longer_wait_before_the_retry() {
+    let server = server().await;
+    let q = queue();
+    let id = enqueue(&server.store, &q).await;
+    let mut socket = connect(&server).await;
+    send(&mut socket, hello("ts-later", &q, 1)).await;
+    next_of(&mut socket, "job").await;
+    let ack = json!({ "type": "ack", "job_id": id, "attempt": 1, "outcome": "retryable", "message": "busy", "retry_after_secs": 60 });
+    send(&mut socket, ack).await;
+    let limit = Duration::from_secs(5);
+    let job = wait_for_state(&server.store, id, JobState::Available, limit).await;
+    let wait = job.run_at - job.created_at;
+    assert!(wait >= Duration::from_secs(59), "{wait}");
 }

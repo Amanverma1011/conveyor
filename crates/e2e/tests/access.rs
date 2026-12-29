@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::http::StatusCode;
-use conveyor_api::ws::protocol::close;
 use conveyor_core::KeyStore;
 use conveyor_e2e::http::{Reply, app, call, call_as};
 use conveyor_e2e::sockets::{close_code, connect_as, hello, next_of, send, server};
 use conveyor_e2e::{private_store, queue};
+use conveyor_protocol::ws::close;
 use serde_json::{Value, json};
 use uuid::Uuid;
 

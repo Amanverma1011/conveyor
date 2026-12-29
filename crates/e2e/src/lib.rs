@@ -1,6 +1,7 @@
 //! Shared helpers for the integration tests in `tests/`: a migrated store on
 //! `TEST_DATABASE_URL`, isolated queue names, and a worker harness.
 
+pub mod agent;
 pub mod http;
 pub mod sockets;
 

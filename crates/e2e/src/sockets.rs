@@ -19,7 +19,8 @@ use uuid::Uuid;
 
 use crate::fast_retry;
 
-const TOKEN: &str = "socket-token";
+/// Root token of the test server.
+pub const TOKEN: &str = "socket-token";
 
 /// Shorter than the ping interval the test server asks for.
 const PING_EVERY: Duration = Duration::from_millis(150);
@@ -27,13 +28,37 @@ const PING_EVERY: Duration = Duration::from_millis(150);
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub struct Server {
+    port: u16,
+    sockets: WorkerSockets,
+    serving: tokio::task::JoinHandle<()>,
     pub url: String,
     pub store: Arc<PgJobStore>,
     pub shutdown: CancellationToken,
 }
 
+impl Server {
+    /// The base URL for clients.
+    pub fn base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// Stops like a deploy: sessions drain, and the port is free afterwards.
+    pub async fn stop(self) -> u16 {
+        self.shutdown.cancel();
+        self.sockets.wait(Duration::from_secs(5)).await;
+        self.serving.abort();
+        // an error here is the abort
+        let _ = self.serving.await;
+        self.port
+    }
+}
+
 /// Serves the API on a free port with short socket timings.
 pub async fn server() -> Server {
+    server_on(0).await
+}
+
+pub async fn server_on(port: u16) -> Server {
     let store = Arc::new(crate::store().await);
     let shutdown = CancellationToken::new();
     let config = WorkerSocketConfig {
@@ -61,13 +86,22 @@ pub async fn server() -> Server {
         ),
         sockets: sockets.clone(),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, conveyor_api::router(state)).await });
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let serving = tokio::spawn(async move {
+        axum::serve(listener, conveyor_api::router(state))
+            .await
+            .unwrap();
+    });
     Server {
-        url: format!("ws://{addr}/v1/workers/connect"),
+        port,
+        url: format!("ws://127.0.0.1:{port}/v1/workers/connect"),
         store,
         shutdown,
+        sockets,
+        serving,
     }
 }
 
