@@ -97,6 +97,17 @@ pub(crate) async fn list_schedules(pool: &PgPool) -> Result<Vec<CronSchedule>> {
     Ok(rows.into_iter().map(Into::into).collect())
 }
 
+pub(crate) async fn get_schedule(pool: &PgPool, name: &str) -> Result<CronSchedule> {
+    let row: Option<ScheduleRow> = sqlx::query_as(
+        "select name, queue, kind, payload, cron, cron_source, timezone, priority, max_attempts, timeout_secs, enabled, next_run_at, last_enqueued_at from cron_schedules where name = $1",
+    )
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    row.map(Into::into).ok_or(CoreError::NotFound)
+}
+
 pub(crate) async fn delete_schedule(pool: &PgPool, name: &str) -> Result<()> {
     let deleted = sqlx::query("delete from cron_schedules where name = $1")
         .bind(name)

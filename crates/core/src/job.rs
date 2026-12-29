@@ -24,6 +24,11 @@ pub mod limits {
     /// Largest `burst` and `max_running` of a kind.
     pub const MAX_LIMIT: i32 = 1_000_000;
     pub const MAX_LIST_LIMIT: u32 = 500;
+    pub const MAX_KEY_NAME_LEN: usize = 64;
+    /// Most queues one API key can be limited to.
+    pub const MAX_KEY_QUEUES: usize = 100;
+    /// Range of an API key's requests per second.
+    pub const KEY_RATE_RANGE: std::ops::RangeInclusive<i32> = 1..=100_000;
     /// Longest relative start delay, the range of the API's `delay_secs`.
     pub const MAX_DELAY_SECS: u64 = u32::MAX as u64;
 }

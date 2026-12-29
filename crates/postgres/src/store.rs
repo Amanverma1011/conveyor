@@ -200,6 +200,10 @@ impl JobStore for PgJobStore {
         schedules::list_schedules(&self.pool).await
     }
 
+    async fn get_schedule(&self, name: &str) -> Result<CronSchedule> {
+        schedules::get_schedule(&self.pool, name).await
+    }
+
     async fn delete_schedule(&self, name: &str) -> Result<()> {
         schedules::delete_schedule(&self.pool, name).await
     }

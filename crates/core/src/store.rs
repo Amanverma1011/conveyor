@@ -209,6 +209,8 @@ pub trait JobStore: Send + Sync + 'static {
 
     fn list_schedules(&self) -> impl Future<Output = Result<Vec<CronSchedule>>> + Send;
 
+    fn get_schedule(&self, name: &str) -> impl Future<Output = Result<CronSchedule>> + Send;
+
     fn delete_schedule(&self, name: &str) -> impl Future<Output = Result<()>> + Send;
 
     /// Enqueues one job for every due schedule and advances it. Returns the number of

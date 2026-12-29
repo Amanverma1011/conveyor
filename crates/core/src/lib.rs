@@ -5,6 +5,7 @@
 //! unit tested without a database. Adapters (Postgres) implement the port; the
 //! runtime and the HTTP API depend only on the port.
 
+mod access;
 mod attempt;
 mod claim;
 mod controls;
@@ -23,6 +24,7 @@ mod retry;
 mod stats;
 mod store;
 
+pub use access::{ApiKey, KeyHash, KeySecret, KeyStore, NewApiKey, Role};
 pub use attempt::{Attempt, AttemptOutcome};
 pub use claim::{ClaimRequest, Claimed, oldest_slots};
 pub use controls::{Bucket, KindLimit, PauseTarget, QueueControls, validate_pause};
