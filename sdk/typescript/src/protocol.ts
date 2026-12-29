@@ -52,11 +52,74 @@ export type ClientFrame =
     | { type: 'drain' }
 
 const serverTypes = new Set(['hello', 'job', 'cancel', 'pong', 'drain'])
+const minPingIntervalMs = 100
+const maxPingIntervalMs = 60_000
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value == 'object' && value != null
+}
+
+function isString(value: unknown): value is string {
+    return typeof value == 'string'
+}
+
+function isFiniteInteger(value: unknown): value is number {
+    return typeof value == 'number' && Number.isFinite(value) && Number.isInteger(value)
+}
 
 export function parseServerFrame(text: string): ServerFrame {
     const value: unknown = JSON.parse(text)
-    if (typeof value == 'object' && value != null && 'type' in value && serverTypes.has(String(value.type))) {
-        return value as ServerFrame
+    if (!isRecord(value) || !('type' in value) || !serverTypes.has(String(value.type))) {
+        throw new Error('unknown frame from the server')
     }
-    throw new Error('unknown frame from the server')
+
+    if (value.type == 'hello') {
+        if (
+            isFiniteInteger(value.protocol) &&
+            isString(value.session_id) &&
+            isFiniteInteger(value.ping_interval_ms) &&
+            value.ping_interval_ms >= minPingIntervalMs &&
+            value.ping_interval_ms <= maxPingIntervalMs &&
+            isFiniteInteger(value.silence_timeout_ms) &&
+            value.silence_timeout_ms > 0 &&
+            isFiniteInteger(value.credits) &&
+            value.credits >= 0
+        ) {
+            return value as HelloFrame
+        }
+        throw new Error('invalid hello frame from the server')
+    }
+
+    if (value.type == 'job') {
+        if (
+            isString(value.job_id) &&
+            isFiniteInteger(value.attempt) &&
+            value.attempt >= 1 &&
+            isFiniteInteger(value.max_attempts) &&
+            value.max_attempts >= 1 &&
+            isString(value.kind) &&
+            'payload' in value &&
+            isFiniteInteger(value.timeout_secs) &&
+            value.timeout_secs > 0
+        ) {
+            return value as JobFrame
+        }
+        throw new Error('invalid job frame from the server')
+    }
+
+    if (value.type == 'cancel') {
+        if (isString(value.job_id) && isFiniteInteger(value.attempt) && value.attempt >= 1) {
+            return value as ServerFrame
+        }
+        throw new Error('invalid cancel frame from the server')
+    }
+
+    if (value.type == 'pong') {
+        if (isFiniteInteger(value.t) && value.t >= 0) {
+            return value as ServerFrame
+        }
+        throw new Error('invalid pong frame from the server')
+    }
+
+    return { type: 'drain' }
 }
