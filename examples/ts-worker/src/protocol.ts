@@ -12,6 +12,7 @@ export const closeCodes = {
     handshakeTimeout: 4002,
     duplicateHandshake: 4003,
     slowConsumer: 4004,
+    keyRevoked: 4005,
     invalid: 1008,
     goingAway: 1001,
 }
@@ -37,8 +38,8 @@ export interface JobFrame {
     timeout_secs: number
 }
 
-export interface PingFrame {
-    type: 'ping'
+export interface PongFrame {
+    type: 'pong'
     t: number
 }
 
@@ -53,7 +54,7 @@ export interface CancelFrame {
     attempt: number
 }
 
-export type ServerFrame = ServerHello | JobFrame | CancelFrame | PingFrame | DrainFrame
+export type ServerFrame = ServerHello | JobFrame | CancelFrame | PongFrame | DrainFrame
 
 export function parseServerFrame(text: string): ServerFrame {
     const value: unknown = JSON.parse(text)
@@ -61,7 +62,7 @@ export function parseServerFrame(text: string): ServerFrame {
         throw new Error(`frame without a type: ${text}`)
     }
     const type = value.type
-    if (type == 'hello' || type == 'job' || type == 'cancel' || type == 'ping' || type == 'drain') {
+    if (type == 'hello' || type == 'job' || type == 'cancel' || type == 'pong' || type == 'drain') {
         return value as ServerFrame
     }
     throw new Error(`unknown frame type: ${String(type)}`)

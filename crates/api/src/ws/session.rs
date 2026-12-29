@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use conveyor_core::{ClaimRequest, JobStore, WorkerSession, oldest_slots};
+use conveyor_core::{JobStore, KeyStore, WorkerSession};
 use futures_util::StreamExt;
 use futures_util::stream::SplitStream;
 use tokio::sync::mpsc;
@@ -18,18 +18,34 @@ use super::handshake::{self, Hello};
 use super::inflight::{AckResult, Dropped, InFlight};
 use super::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, close};
 use super::{WorkerSocketConfig, WorkerSockets, presence};
+use crate::auth::Caller;
+
+/// Shortest time between a claim and one caused by a notification. A producer that
+/// enqueues thousands of jobs a second would otherwise make every idle session claim
+/// for each of them.
+const WAKE_GAP: Duration = Duration::from_millis(25);
 
 /// How long the writer may take to flush the close frame before it is dropped.
 const CLOSE_FLUSH: Duration = Duration::from_secs(1);
 
-pub(crate) async fn run<S: JobStore>(socket: WebSocket, store: Arc<S>, sockets: WorkerSockets) {
+pub(crate) async fn run<S: JobStore + KeyStore>(
+    socket: WebSocket,
+    caller: Caller,
+    store: Arc<S>,
+    sockets: WorkerSockets,
+) {
     let (sink, mut stream) = socket.split();
     let (out, frames) = mpsc::channel(sockets.config.outbound_buffer);
     let writer = tokio::spawn(write_frames(sink, frames));
     let close = match handshake::receive(&mut stream, &sockets.config).await {
-        Ok(hello) => serve(hello, stream, &out, store, &sockets).await,
-        Err(close) => close,
-    };
+        Ok(hello) if !caller.may_use(&hello.queue) => Err(Close::new(
+            close::INVALID,
+            format!("this key may not use queue `{}`", hello.queue),
+        )),
+        Ok(hello) => Ok(serve(hello, stream, &out, caller, store, &sockets).await),
+        Err(close) => Err(close),
+    }
+    .unwrap_or_else(|close| close);
     tracing::info!(code = ?close.code, reason = %close.reason, "worker socket closed");
     if let Some(code) = close.code {
         let frame = CloseFrame {
@@ -47,10 +63,11 @@ pub(crate) async fn run<S: JobStore>(socket: WebSocket, store: Arc<S>, sockets: 
     }
 }
 
-async fn serve<S: JobStore>(
+async fn serve<S: JobStore + KeyStore>(
     hello: Hello,
     stream: SplitStream<WebSocket>,
     out: &mpsc::Sender<Message>,
+    caller: Caller,
     store: Arc<S>,
     sockets: &WorkerSockets,
 ) -> Close {
@@ -68,15 +85,17 @@ async fn serve<S: JobStore>(
     let mut session = Session {
         presence: presence::session(session_id, &hello),
         store,
+        caller,
         config,
         hello,
         out,
         held: InFlight::default(),
-        started: Instant::now(),
         last_seen: Instant::now(),
+        last_claim: Instant::now(),
+        next_claim: Instant::now(),
     };
     let close = match session.send(&welcome) {
-        Ok(()) => session.run(stream, &replaced, &sockets.shutdown).await,
+        Ok(()) => session.run(stream, &replaced, sockets).await,
         Err(close) => close,
     };
     let Session {
@@ -93,34 +112,36 @@ async fn serve<S: JobStore>(
     close
 }
 
-struct Session<'a, S> {
-    store: Arc<S>,
-    config: &'a WorkerSocketConfig,
-    hello: Hello,
-    presence: WorkerSession,
-    out: &'a mpsc::Sender<Message>,
-    held: InFlight,
-    started: Instant,
-    last_seen: Instant,
+pub(super) struct Session<'a, S> {
+    pub(super) store: Arc<S>,
+    pub(super) caller: Caller,
+    pub(super) config: &'a WorkerSocketConfig,
+    pub(super) hello: Hello,
+    pub(super) presence: WorkerSession,
+    pub(super) out: &'a mpsc::Sender<Message>,
+    pub(super) held: InFlight,
+    pub(super) last_seen: Instant,
+    pub(super) last_claim: Instant,
+    /// When to look for work next.
+    pub(super) next_claim: Instant,
 }
 
-impl<S: JobStore> Session<'_, S> {
+impl<S: JobStore + KeyStore> Session<'_, S> {
     async fn run(
         &mut self,
         mut stream: SplitStream<WebSocket>,
         replaced: &CancellationToken,
-        shutdown: &CancellationToken,
+        sockets: &WorkerSockets,
     ) -> Close {
-        let mut ping = interval(self.config.ping_interval);
+        let shutdown = &sockets.shutdown;
+        let mut ready = sockets.wake.subscribe(&self.hello.queue);
         let mut sweep = interval(self.config.sweep_interval);
         let mut renew = interval(self.config.lease / 3);
-        let mut poll = interval(self.config.poll_interval);
         let mut announce = interval(WorkerSession::ANNOUNCE_EVERY);
         let mut drain_until: Option<Instant> = None;
         loop {
             let result = tokio::select! {
                 frame = stream.next() => self.on_frame(frame).await,
-                _ = ping.tick() => self.send(&ServerMessage::Ping { t: millis(self.started.elapsed()) }),
                 _ = sweep.tick() => self.sweep().await,
                 _ = renew.tick() => {
                     let lost = self.held.renew(self.store.as_ref(), self.config.lease, self.config.ping_interval).await;
@@ -128,9 +149,13 @@ impl<S: JobStore> Session<'_, S> {
                 }
                 _ = announce.tick(), if drain_until.is_none() => {
                     presence::announce(self.store.as_ref(), &self.presence, self.config.ping_interval).await;
+                    self.check_key().await
+                }
+                () = tokio::time::sleep_until(self.next_claim.into()), if drain_until.is_none() => self.claim().await,
+                Ok(()) = ready.changed(), if drain_until.is_none() => {
+                    self.next_claim = self.next_claim.min(self.last_claim + WAKE_GAP);
                     Ok(())
                 }
-                _ = poll.tick(), if drain_until.is_none() => self.claim().await,
                 () = replaced.cancelled() => Err(Close::new(close::REPLACED, "a newer connection took this worker id")),
                 () = shutdown.cancelled(), if drain_until.is_none() => {
                     drain_until = Some(Instant::now() + self.config.drain_grace);
@@ -166,11 +191,7 @@ impl<S: JobStore> Session<'_, S> {
                 close::DUPLICATE_HANDSHAKE,
                 "hello was already received",
             )),
-            Ok(ClientMessage::Pong { t }) => {
-                let rtt = millis(self.started.elapsed()).saturating_sub(t);
-                tracing::trace!(worker = %self.hello.worker_id, rtt_ms = rtt, "pong");
-                Ok(())
-            }
+            Ok(ClientMessage::Ping { t }) => self.send(&ServerMessage::Pong { t }),
             Ok(ClientMessage::Ack {
                 job_id,
                 attempt,
@@ -228,51 +249,8 @@ impl<S: JobStore> Session<'_, S> {
         Ok(())
     }
 
-    /// Claims up to the free credits and sends the jobs.
-    async fn claim(&mut self) -> Result<(), Close> {
-        let held = u32::try_from(self.held.len()).unwrap_or(u32::MAX);
-        let free = self.hello.credits.saturating_sub(held);
-        if free == 0 {
-            return Ok(());
-        }
-        let asked = Instant::now();
-        let claimed = self
-            .store
-            .claim_with(ClaimRequest {
-                queue: &self.hello.queue,
-                worker_id: &self.hello.worker_id,
-                kinds: Some(&self.hello.kinds),
-                limit: free,
-                oldest: oldest_slots(free, self.config.oldest_share, rand::random()),
-                lease_for: self.config.lease,
-            })
-            .await;
-        let jobs = match claimed {
-            Ok(claimed) => claimed.jobs,
-            Err(error) => {
-                // the next poll tick tries again
-                tracing::warn!(%error, "claim for a socket worker failed");
-                return Ok(());
-            }
-        };
-        for job in jobs {
-            if !self.held.insert(&job, asked) {
-                continue;
-            }
-            self.send(&ServerMessage::Job {
-                job_id: job.id,
-                attempt: job.attempt,
-                max_attempts: job.max_attempts,
-                kind: job.kind,
-                payload: job.payload,
-                timeout_secs: job.timeout_secs,
-            })?;
-        }
-        Ok(())
-    }
-
     /// Queues a frame. A full queue means the worker is not reading.
-    fn send(&self, message: &ServerMessage) -> Result<(), Close> {
+    pub(super) fn send(&self, message: &ServerMessage) -> Result<(), Close> {
         let text = serde_json::to_string(message)
             .map_err(|e| Close::new(close::INVALID, format!("could not encode a frame: {e}")))?;
         match self.out.try_send(Message::Text(text.into())) {

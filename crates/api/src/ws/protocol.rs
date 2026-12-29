@@ -11,8 +11,8 @@
 //!                                     ◄─ job {job_id, attempt, kind, payload, ...}
 //!   ack {job_id, attempt, outcome, message?}         ─►
 //!                                     ◄─ cancel {job_id, attempt}
-//!                                     ◄─ ping {t}
-//!   pong {t}                                         ─►
+//!   ping {t}                                         ─►
+//!                                     ◄─ pong {t}
 //!                                     ◄─ drain {}   (server shutting down)
 //! ```
 
@@ -33,6 +33,8 @@ pub mod close {
     pub const DUPLICATE_HANDSHAKE: u16 = 4003;
     /// The worker did not read fast enough and the outbound buffer filled up.
     pub const SLOW_CONSUMER: u16 = 4004;
+    /// The API key was revoked while the worker was connected.
+    pub const KEY_REVOKED: u16 = 4005;
     /// Malformed or invalid message (standard "policy violation").
     pub const INVALID: u16 = 1008;
     /// The server is shutting down (standard "going away").
@@ -60,8 +62,9 @@ pub enum ClientMessage {
         #[serde(default)]
         message: Option<String>,
     },
-    /// Answer to a `ping`, echoing its `t`.
-    Pong { t: u64 },
+    /// Keeps the connection alive. `t` is the worker's own clock, echoed in `pong` so
+    /// the worker can measure the round trip.
+    Ping { t: u64 },
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -79,7 +82,7 @@ pub enum ServerMessage {
     Hello {
         protocol: u32,
         session_id: Uuid,
-        /// How often the server pings; answer each with a `pong`.
+        /// Send a `ping` this often.
         ping_interval_ms: u64,
         /// Silence longer than this closes the connection with 4000.
         silence_timeout_ms: u64,
@@ -98,8 +101,8 @@ pub enum ServerMessage {
     /// The server no longer holds this attempt (lease lost or not renewed in time, or
     /// the job timed out). Stop the work; an `ack` for it is ignored.
     Cancel { job_id: Uuid, attempt: i32 },
-    /// `t` is milliseconds since the session started; echo it in `pong`.
-    Ping { t: u64 },
+    /// Answer to a `ping`, with its `t`.
+    Pong { t: u64 },
     /// Stop expecting new jobs; finish and acknowledge the ones in hand.
     Drain {},
 }
@@ -123,14 +126,14 @@ mod tests {
                 ..
             })
         ));
-        assert!(serde_json::from_str::<ClientMessage>(r#"{"type":"pong","t":1,"x":2}"#).is_err());
+        assert!(serde_json::from_str::<ClientMessage>(r#"{"type":"ping","t":1,"x":2}"#).is_err());
         assert!(serde_json::from_str::<ClientMessage>(r#"{"type":"nope"}"#).is_err());
     }
 
     #[test]
     fn server_frames_carry_their_type() {
-        let ping = serde_json::to_value(ServerMessage::Ping { t: 7 }).unwrap();
-        assert_eq!(ping, serde_json::json!({"type": "ping", "t": 7}));
+        let pong = serde_json::to_value(ServerMessage::Pong { t: 7 }).unwrap();
+        assert_eq!(pong, serde_json::json!({"type": "pong", "t": 7}));
         let drain = serde_json::to_value(ServerMessage::Drain {}).unwrap();
         assert_eq!(drain, serde_json::json!({"type": "drain"}));
     }

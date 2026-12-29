@@ -1,6 +1,12 @@
 //! Command-line and environment configuration. Every flag also reads an environment
 //! variable, which is how Kubernetes passes it (`ConfigMap` and `Secret`).
 
+mod keys;
+mod serve;
+
+pub use keys::{KeysArgs, KeysCommand};
+pub use serve::ServeArgs;
+
 use std::net::ToSocketAddrs;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -79,7 +85,7 @@ impl Cli {
     pub fn validate(&self) -> Result<(), ConfigError> {
         check_at_least_one("db-max-connections", u64::from(self.db_max_connections))?;
         match &self.command {
-            Command::Migrate | Command::Bench(_) => Ok(()),
+            Command::Migrate | Command::Bench(_) | Command::Keys(_) => Ok(()),
             Command::Serve(args) => args.validate(),
             Command::Work(args) => args.validate(),
         }
@@ -98,69 +104,12 @@ pub enum Command {
     Migrate,
     /// Run the HTTP API and the maintenance loop (reaper, cron, purge).
     Serve(ServeArgs),
+    /// Create, list and revoke API keys.
+    Keys(KeysArgs),
     /// Run a worker for one queue.
     Work(WorkArgs),
     /// Measure throughput and pickup latency against the configured database.
     Bench(BenchArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct ServeArgs {
-    #[arg(long, env = "CONVEYOR_BIND", default_value = "0.0.0.0:8080")]
-    pub bind: String,
-
-    /// Bearer token required on /v1. Leave unset only for local development.
-    #[arg(long, env = "CONVEYOR_API_TOKEN", hide_env_values = true)]
-    pub api_token: Option<String>,
-
-    /// Queues whose depth is exported on /metrics.
-    #[arg(
-        long,
-        env = "CONVEYOR_OBSERVE_QUEUES",
-        value_delimiter = ',',
-        default_value = "default"
-    )]
-    pub observe_queues: Vec<String>,
-
-    /// Succeeded and cancelled jobs older than this are deleted.
-    #[arg(long, env = "CONVEYOR_RETENTION_HOURS", default_value_t = 168)]
-    pub retention_hours: u64,
-
-    /// Dead jobs older than this are deleted (default 30 days). 0 keeps them until an
-    /// operator requeues them.
-    #[arg(long, env = "CONVEYOR_DEAD_RETENTION_HOURS", default_value_t = 720)]
-    pub dead_retention_hours: u64,
-
-    /// Serves /metrics and /healthz on a port of its own, so the public ingress
-    /// never reaches the metrics.
-    #[arg(long, env = "CONVEYOR_METRICS_BIND", default_value = "0.0.0.0:9090")]
-    pub metrics_bind: String,
-
-    /// Apply migrations on startup (handy locally; in Kubernetes the API pod's
-    /// init container runs `migrate`).
-    #[arg(long, env = "CONVEYOR_MIGRATE_ON_START")]
-    pub migrate: bool,
-}
-
-impl ServeArgs {
-    pub fn validate(&self) -> Result<(), ConfigError> {
-        check_bind("bind", &self.bind)?;
-        if self.api_token.as_deref().is_some_and(str::is_empty) {
-            return Err(invalid(
-                "api-token",
-                "is set but empty; unset it to disable auth",
-            ));
-        }
-        for queue in &self.observe_queues {
-            validate_queue_name(queue).map_err(|e| invalid("observe-queues", e))?;
-        }
-        check_hours("retention-hours", self.retention_hours)?;
-        if self.dead_retention_hours > 0 {
-            check_hours("dead-retention-hours", self.dead_retention_hours)?;
-        }
-        check_bind("metrics-bind", &self.metrics_bind)?;
-        Ok(())
-    }
 }
 
 #[derive(Debug, Args)]

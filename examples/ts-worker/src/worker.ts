@@ -51,14 +51,16 @@ async function runJob(job: JobFrame, cancelled: AbortSignal): Promise<{ outcome:
 function session(): Promise<number> {
     return new Promise((resolve) => {
         const running = new Map<string, AbortController>()
+        let pinger: ReturnType<typeof setInterval> | undefined
+        let roundTripMs = 0
         const socket = new WebSocket(conveyorUrl, { headers: { authorization: `Bearer ${token}` } })
         socket.addEventListener('open', () => {
             socket.send(JSON.stringify({ type: 'hello', protocol: protocolVersion, worker_id: workerId, queue, kinds: Object.keys(handlers), credits }))
         })
         socket.addEventListener('message', async (event) => {
             const frame = parseServerFrame(String(event.data))
-            if (frame.type == 'ping') {
-                socket.send(JSON.stringify({ type: 'pong', t: frame.t }))
+            if (frame.type == 'pong') {
+                roundTripMs = Date.now() - frame.t
             } else if (frame.type == 'job') {
                 const key = `${frame.job_id}:${frame.attempt}`
                 const controller = new AbortController()
@@ -73,11 +75,13 @@ function session(): Promise<number> {
                 running.get(`${frame.job_id}:${frame.attempt}`)?.abort()
             } else if (frame.type == 'hello') {
                 console.log(`connected: session ${frame.session_id}, ${frame.credits} credits`)
+                pinger = setInterval(() => socket.send(JSON.stringify({ type: 'ping', t: Date.now() })), frame.ping_interval_ms)
             } else {
-                console.log('server is draining; finishing jobs in hand')
+                console.log(`server is draining (round trip ${roundTripMs} ms); finishing jobs in hand`)
             }
         })
         socket.addEventListener('close', (event) => {
+            clearInterval(pinger)
             // the server has already failed these jobs; stop the work
             for (const controller of running.values()) {
                 controller.abort()
@@ -93,7 +97,7 @@ export async function main(): Promise<void> {
         const startedAt = Date.now()
         const code = await session()
         console.log(`socket closed with ${code}`)
-        if (code == closeCodes.replaced || code == closeCodes.invalid) {
+        if (code == closeCodes.replaced || code == closeCodes.invalid || code == closeCodes.keyRevoked) {
             // another process owns this worker id, or this worker is broken: stop
             return
         }
