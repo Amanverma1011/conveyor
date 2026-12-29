@@ -24,7 +24,7 @@ pub async fn run(store: &PgJobStore, command: KeysCommand) -> anyhow::Result<()>
             };
             let key = store.create_key(key, &secret.hash()).await?;
             print(&key);
-            println!("secret: {}", secret.as_str());
+            println!("Secret generated and stored as a hash only.");
             println!("Save the secret now: it is not stored and cannot be shown again.");
         }
         KeysCommand::List => {
