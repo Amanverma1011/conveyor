@@ -1,6 +1,8 @@
+# Runs on any Kubernetes cluster, without add-ons beyond the metrics server that the CPU
+# autoscalers read. An overlay sets the namespace, the image and the
+# `conveyor-secrets` Secret; see overlays/production.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: conveyor
 labels:
   - pairs:
       app.kubernetes.io/part-of: conveyor
@@ -10,8 +12,3 @@ resources:
   - configmap.yaml
   - api.yaml
   - worker.yaml
-  - worker-autoscaling.yaml
-images:
-  - name: conveyor
-    newName: ghcr.io/amanverma1011/conveyor
-    newTag: latest

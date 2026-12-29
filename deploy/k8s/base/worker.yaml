@@ -1,5 +1,5 @@
-# Workers for the `default` queue. Replica count is owned by the KEDA ScaledObject
-# in worker-autoscaling.yaml, so `replicas` is not set here.
+# Workers for the `default` queue, with the demo handlers built into the binary. The
+# autoscaler owns the replica count, so `replicas` is not set here.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -55,6 +55,22 @@ spec:
           whenUnsatisfiable: ScheduleAnyway
           labelSelector:
             matchLabels: { app.kubernetes.io/name: conveyor-worker }
+---
+# CPU suits handlers that compute. Workers that mostly wait for other services stay idle
+# however long the queue gets: scale those on queue depth with components/keda.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: conveyor-worker
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: conveyor-worker }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
