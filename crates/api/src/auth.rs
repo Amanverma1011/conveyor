@@ -14,12 +14,12 @@ use axum::http::header;
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::Response;
-use conveyor_core::{ApiKey, JobStore, KeyHash, KeySecret, KeyStore, Role};
+use conveyor_core::{ApiKey, KeyHash, KeySecret, KeyStore, Login, Role, Session};
 use uuid::Uuid;
 
-use crate::AppState;
 use crate::bucket::Bucket;
 use crate::error::{ApiError, ApiResult};
+use crate::{ApiStore, AppState};
 
 /// How long a key is trusted before the store is asked again: the longest a revoked
 /// key keeps working for requests.
@@ -45,7 +45,7 @@ pub struct Caller {
 }
 
 impl Caller {
-    fn root() -> Self {
+    pub(crate) fn root() -> Self {
         Self {
             key_id: None,
             role: Role::Admin,
@@ -83,7 +83,7 @@ impl Caller {
         }
     }
 
-    fn check_role(&self, needed: Role) -> ApiResult<()> {
+    pub(crate) fn check_role(&self, needed: Role) -> ApiResult<()> {
         if self.role == needed || self.role == Role::Admin {
             Ok(())
         } else {
@@ -164,6 +164,36 @@ impl Access {
         self.remember(hash, key)
     }
 
+    /// Whether no login is needed.
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(*self.mode, AuthMode::Open)
+    }
+
+    /// What a dashboard login by `caller` is stored as.
+    pub(crate) fn login(&self, caller: &Caller) -> Option<Login> {
+        match (caller.key_id, self.root_hash()) {
+            (Some(id), _) => Some(Login::Key(id)),
+            (None, Some(hash)) => Some(Login::Root(hash)),
+            (None, None) => None,
+        }
+    }
+
+    /// The caller behind a stored login. A login with a root token that has since been
+    /// changed or removed is worth nothing.
+    pub(crate) fn resume(&self, session: Session) -> Option<Caller> {
+        match session {
+            Session::Key(key) => Some(Caller::from(key)),
+            Session::Root(hash) => (self.root_hash()? == hash).then(Caller::root),
+        }
+    }
+
+    fn root_hash(&self) -> Option<KeyHash> {
+        match self.mode.as_ref() {
+            AuthMode::Keys { root_token } => root_token.as_deref().map(KeyHash::of),
+            AuthMode::Open => None,
+        }
+    }
+
     /// The caller behind a key checked recently, or `None` if the store must be asked.
     fn recall(&self, hash: &KeyHash) -> ApiResult<Option<Caller>> {
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
@@ -197,7 +227,7 @@ impl Access {
 }
 
 /// Authenticates every request and passes the [`Caller`] on to the handler.
-pub(crate) async fn authenticate<S: JobStore + KeyStore>(
+pub(crate) async fn authenticate<S: ApiStore>(
     State(state): State<AppState<S>>,
     mut request: Request,
     next: Next,

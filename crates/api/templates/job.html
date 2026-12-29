@@ -1,0 +1,47 @@
+<p class="row">
+  <span class="state {{ job.state }}">{{ job.state }}</span>
+  {% if stopping %}<span class="tag wait">stopping</span>{% endif %}
+  <code>{{ job.id }}</code>
+</p>
+<div class="row actions">
+{% if job.state.as_str() == "dead" %}
+  <form method="post" action="/ui/jobs/{{ job.id }}/retry"><button id="retry">Retry</button></form>
+{% endif %}
+{% if !stopping && (job.state.as_str() == "available" || job.state.as_str() == "running" || job.state.as_str() == "dead") %}
+  <details id="cancel">
+    <summary>Cancel…</summary>
+    <form method="post" action="/ui/jobs/{{ job.id }}/cancel">
+      <p>{% if job.state.as_str() == "running" %}Its worker stops it. What the job has done already stays done.{% else %}It will not run, and it is deleted with other finished jobs.{% endif %}</p>
+      <button class="danger">Cancel this job</button>
+    </form>
+  </details>
+{% endif %}
+</div>
+{% if let Some(error) = job.last_error %}<section aria-labelledby="why"><h2 id="why">Last error</h2><pre>{{ error }}</pre></section>{% endif %}
+<dl class="facts">
+  <div><dt>Queue</dt><dd><a href="/ui/queues/{{ job.queue }}">{{ job.queue }}</a></dd></div>
+  {% if let Some(group) = job.group_key %}<div><dt>Group</dt><dd><a href="/ui/jobs?queue={{ job.queue }}&amp;group={{ group|urlencode_strict }}">{{ group }}</a></dd></div>{% endif %}
+  <div><dt>Attempts</dt><dd>{{ job.attempt }} of {{ job.max_attempts }}</dd></div>
+  <div><dt>Priority</dt><dd>{{ job.priority }}</dd></div>
+  <div><dt>Time limit</dt><dd>{{ job.timeout_secs }} s</dd></div>
+  {% if let Some(key) = job.idempotency_key %}<div><dt>Idempotency key</dt><dd>{{ key }}</dd></div>{% endif %}
+  {% if let Some(worker) = job.locked_by %}<div><dt>Worker</dt><dd>{{ worker }}</dd></div>{% endif %}
+  <div><dt>Created (UTC)</dt><dd>{{ created }}</dd></div>
+  <div><dt>Runs from (UTC)</dt><dd>{{ run_at }}</dd></div>
+  {% if let Some(at) = finished %}<div><dt>Ended (UTC)</dt><dd>{{ at }}</dd></div>{% endif %}
+</dl>
+<section aria-labelledby="payload"><h2 id="payload">Payload</h2><pre>{{ payload }}</pre></section>
+<section aria-labelledby="attempts">
+  <h2 id="attempts">Attempts</h2>
+  {% if attempts.is_empty() %}<p class="empty">Not started yet.</p>{% else %}
+  <table class="cards">
+    <thead><tr><th scope="col" class="num">No.</th><th scope="col">Outcome</th><th scope="col">Worker</th><th scope="col">Started (UTC)</th><th scope="col" class="num">Took</th></tr></thead>
+    <tbody>{% for row in attempts %}<tr>
+      <th scope="row" class="num"><span class="only-small">Attempt </span>{{ row.attempt }}</th>
+      <td data-label="Outcome"><span class="state {{ row.outcome }}">{{ row.outcome }}</span>{% if let Some(error) = row.error %}<p class="why">{{ error }}</p>{% endif %}</td>
+      <td data-label="Worker">{{ row.worker }}</td>
+      <td data-label="Started (UTC)">{{ row.started }}</td>
+      <td class="num" data-label="Took">{{ row.took }}</td>
+    </tr>{% endfor %}</tbody>
+  </table>{% endif %}
+</section>

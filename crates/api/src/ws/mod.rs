@@ -20,12 +20,12 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::response::Response;
-use conveyor_core::{CoreError, JobStore, KeyStore, RetryPolicy};
+use conveyor_core::{CoreError, RetryPolicy};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::AppState;
 use crate::auth::Caller;
+use crate::{ApiStore, AppState};
 use registry::Registry;
 use wake::WakeHub;
 
@@ -140,6 +140,16 @@ impl WorkerSockets {
         }
     }
 
+    /// Cancelled when the server stops.
+    pub(crate) fn shutdown(&self) -> CancellationToken {
+        self.shutdown.clone()
+    }
+
+    /// Connections tracked here are waited for on shutdown.
+    pub(crate) fn tracker(&self) -> TaskTracker {
+        self.sessions.clone()
+    }
+
     /// Waits for every session to finish (after `shutdown` is cancelled), at most
     /// `limit`. Upgraded connections outlive the HTTP server's graceful shutdown,
     /// so the process must wait here before exiting.
@@ -151,7 +161,7 @@ impl WorkerSockets {
     }
 }
 
-pub(crate) async fn connect<S: JobStore + KeyStore>(
+pub(crate) async fn connect<S: ApiStore>(
     State(state): State<AppState<S>>,
     caller: Caller,
     upgrade: WebSocketUpgrade,

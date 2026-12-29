@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use conveyor_core::{JobStore, KeyStore, WorkerSession};
+use conveyor_core::WorkerSession;
 use futures_util::StreamExt;
 use futures_util::stream::SplitStream;
 use tokio::sync::mpsc;
@@ -17,6 +17,7 @@ use super::frames::{Close, write_frames};
 use super::handshake::{self, Hello};
 use super::inflight::{Ack, AckResult, Dropped, InFlight};
 use super::{WorkerSocketConfig, WorkerSockets, presence};
+use crate::ApiStore;
 use crate::auth::Caller;
 use conveyor_protocol::ws::{ClientMessage, PROTOCOL_VERSION, ServerMessage, close};
 
@@ -28,7 +29,7 @@ const WAKE_GAP: Duration = Duration::from_millis(25);
 /// How long the writer may take to flush the close frame before it is dropped.
 const CLOSE_FLUSH: Duration = Duration::from_secs(1);
 
-pub(crate) async fn run<S: JobStore + KeyStore>(
+pub(crate) async fn run<S: ApiStore>(
     socket: WebSocket,
     caller: Caller,
     store: Arc<S>,
@@ -63,7 +64,7 @@ pub(crate) async fn run<S: JobStore + KeyStore>(
     }
 }
 
-async fn serve<S: JobStore + KeyStore>(
+async fn serve<S: ApiStore>(
     hello: Hello,
     stream: SplitStream<WebSocket>,
     out: &mpsc::Sender<Message>,
@@ -136,7 +137,7 @@ pub(super) enum WindingDown {
     Server { until: Instant },
 }
 
-impl<S: JobStore + KeyStore> Session<'_, S> {
+impl<S: ApiStore> Session<'_, S> {
     async fn run(
         &mut self,
         mut stream: SplitStream<WebSocket>,

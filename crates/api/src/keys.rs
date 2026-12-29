@@ -4,16 +4,16 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use conveyor_core::{ApiKey, JobStore, KeySecret, KeyStore, NewApiKey, Role, limits};
+use conveyor_core::{ApiKey, KeySecret, NewApiKey, Role, limits};
 use garde::Validate;
 use rand::TryRngCore;
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::AppState;
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
+use crate::{ApiStore, AppState};
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
@@ -50,7 +50,7 @@ pub fn new_secret() -> Result<KeySecret, rand::rand_core::OsError> {
     Ok(KeySecret::from_random(random))
 }
 
-pub(crate) async fn create<S: JobStore + KeyStore>(
+pub(crate) async fn create<S: ApiStore>(
     State(state): State<AppState<S>>,
     caller: Caller,
     body: Result<Json<KeyRequest>, JsonRejection>,
@@ -74,7 +74,7 @@ pub(crate) async fn create<S: JobStore + KeyStore>(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-pub(crate) async fn list<S: JobStore + KeyStore>(
+pub(crate) async fn list<S: ApiStore>(
     State(state): State<AppState<S>>,
     caller: Caller,
 ) -> ApiResult<Json<KeyList>> {
@@ -83,7 +83,7 @@ pub(crate) async fn list<S: JobStore + KeyStore>(
     Ok(Json(KeyList { keys }))
 }
 
-pub(crate) async fn revoke<S: JobStore + KeyStore>(
+pub(crate) async fn revoke<S: ApiStore>(
     State(state): State<AppState<S>>,
     caller: Caller,
     id: Result<Path<Uuid>, PathRejection>,

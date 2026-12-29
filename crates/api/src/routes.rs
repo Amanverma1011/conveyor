@@ -17,7 +17,11 @@ const DEFAULT_PAGE: u32 = 50;
 
 /// The job, or 404 if it is in a queue the caller may not use: a limited key does not
 /// learn which ids exist elsewhere.
-async fn visible_job<S: JobStore>(store: &S, caller: &Caller, id: Uuid) -> ApiResult<Job> {
+pub(crate) async fn visible_job<S: JobStore>(
+    store: &S,
+    caller: &Caller,
+    id: Uuid,
+) -> ApiResult<Job> {
     let job = store.get(id).await?;
     if caller.may_use(&job.queue) {
         Ok(job)
@@ -124,6 +128,7 @@ pub async fn list_jobs<S: JobStore>(
         queue: query.queue,
         state: query.state,
         group_key: query.group_key,
+        kind: query.kind,
         before: query.before.as_deref().map(str::parse).transpose()?,
         limit: query.limit.unwrap_or(DEFAULT_PAGE),
     };

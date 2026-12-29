@@ -2,13 +2,15 @@
 
 use std::time::Instant;
 
-use conveyor_core::{ClaimRequest, JobStore, KeyStore, oldest_slots};
+use conveyor_core::{ClaimRequest, oldest_slots};
+
+use crate::ApiStore;
 
 use super::frames::Close;
 use super::session::Session;
 use conveyor_protocol::ws::{ServerMessage, close};
 
-impl<S: JobStore + KeyStore> Session<'_, S> {
+impl<S: ApiStore> Session<'_, S> {
     /// Claims up to the free credits and sends the jobs, unless the session is ending.
     pub(super) async fn claim(&mut self) -> Result<(), Close> {
         if self.winding_down.is_some() {

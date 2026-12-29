@@ -1,0 +1,23 @@
+{% if rows.is_empty() %}<p class="empty">No schedules yet.</p>{% else %}
+<table class="cards">
+  <thead><tr>
+    <th scope="col">Schedule</th><th scope="col">When</th><th scope="col">Job</th>
+    <th scope="col">Next (UTC)</th><th scope="col">Last (UTC)</th><th scope="col"><span class="unseen">Actions</span></th>
+  </tr></thead>
+  <tbody>
+  {% for row in rows %}{% let schedule = &row.schedule %}
+  <tr>
+    <th scope="row">{{ schedule.name }}{% if !schedule.enabled %} <span class="tag wait">paused</span>{% endif %}</th>
+    <td data-label="When"><code>{{ schedule.cron }}</code> {{ schedule.timezone }}{% if schedule.jitter_secs > 0 %}, up to {{ schedule.jitter_secs }} s later{% endif %}</td>
+    <td data-label="Job">{{ schedule.kind }} in <a href="/ui/queues/{{ schedule.queue }}">{{ schedule.queue }}</a></td>
+    <td data-label="Next (UTC)">{{ row.next }}</td>
+    <td data-label="Last (UTC)">{{ row.last }}</td>
+    <td class="row">
+      {% if schedule.enabled %}<form method="post" action="/ui/schedules/{{ schedule.name }}/pause"><button id="pause-{{ schedule.name }}" aria-label="Pause {{ schedule.name }}">Pause</button></form>
+      {% else %}<form method="post" action="/ui/schedules/{{ schedule.name }}/resume"><button id="resume-{{ schedule.name }}" aria-label="Resume {{ schedule.name }}">Resume</button></form>{% endif %}
+      <form method="post" action="/ui/schedules/{{ schedule.name }}/run"><button id="run-{{ schedule.name }}" aria-label="Run now: {{ schedule.name }}">Run now</button></form>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>{% endif %}

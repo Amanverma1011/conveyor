@@ -1,0 +1,76 @@
+{% if has_unclaimed %}<p class="notice bad">{{ unclaimed }} ready jobs have no connected worker for their kind.</p>{% endif %}
+{% if paused %}<p class="notice">This queue is paused. No job starts until it is resumed.</p>{% endif %}
+<dl class="tiles">
+  <div><dt>Ready</dt><dd>{{ ready }}</dd></div>
+  <div><dt>Lag</dt><dd>{{ lag }}</dd></div>
+  <div><dt>Running</dt><dd>{{ running }}</dd></div>
+  <div><dt>Later</dt><dd>{{ scheduled }}</dd></div>
+  <div><dt>Held by a pause</dt><dd>{{ paused_jobs }}</dd></div>
+  <div><dt>Dead</dt><dd{% if has_dead %} class="alarm"{% endif %}>{{ dead }}</dd></div>
+  <div><dt>Succeeded, kept</dt><dd>{{ succeeded }}</dd></div>
+  <div><dt>Cancelled, kept</dt><dd>{{ cancelled }}</dd></div>
+</dl>
+
+<section aria-labelledby="flow">
+  <h2 id="flow">Last minute</h2>
+  <figure class="chart">
+    <svg viewBox="0 0 100 24" preserveAspectRatio="none" role="img" aria-label="Jobs done per second over the last minute, at most {{ peak }}"><polyline points="{{ chart }}"/></svg>
+    <figcaption>{{ per_sec }} done per second now, at most {{ peak }} · {{ failures }} failed attempts per minute</figcaption>
+  </figure>
+</section>
+
+<section aria-labelledby="held">
+  <h2 id="held">Pauses</h2>
+  <ul class="plain">
+    <li>
+      <form method="post" action="/ui/queues/{{ name }}/{% if paused %}resume{% else %}pause{% endif %}" class="row">
+        <input type="hidden" name="scope" value="queue">
+        <span>The whole queue is {% if paused %}paused{% else %}running{% endif %}</span>
+        <button id="pause-queue">{% if paused %}Resume queue{% else %}Pause queue{% endif %}</button>
+      </form>
+    </li>
+    {% for kind in paused_kinds %}
+    <li>
+      <form method="post" action="/ui/queues/{{ name }}/resume" class="row">
+        <input type="hidden" name="scope" value="kind"><input type="hidden" name="name" value="{{ kind }}">
+        <span>Kind <code>{{ kind }}</code> is paused</span> <button aria-label="Resume kind {{ kind }}">Resume</button>
+      </form>
+    </li>
+    {% endfor %}
+    {% for group in paused_groups %}
+    <li>
+      <form method="post" action="/ui/queues/{{ name }}/resume" class="row">
+        <input type="hidden" name="scope" value="group"><input type="hidden" name="name" value="{{ group }}">
+        <span>Group <code>{{ group }}</code> is paused</span> <button aria-label="Resume group {{ group }}">Resume</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section aria-labelledby="limits">
+  <h2 id="limits">Limits</h2>
+  {% if limits.is_empty() %}<p class="empty">No kind of this queue has a limit.</p>{% else %}
+  <table class="cards">
+    <thead><tr><th scope="col">Kind</th><th scope="col">Starts</th><th scope="col" class="num">Most running</th></tr></thead>
+    <tbody>{% for limit in limits %}<tr>
+      <th scope="row"><code>{{ limit.kind }}</code></th>
+      <td data-label="Starts">{{ limit.rate }}</td>
+      <td class="num" data-label="Most running">{{ limit.max_running }}</td>
+    </tr>{% endfor %}</tbody>
+  </table>{% endif %}
+</section>
+
+<section aria-labelledby="workers">
+  <h2 id="workers">Connected workers</h2>
+  {% if workers.is_empty() %}<p class="empty">None.</p>{% else %}
+  <table class="cards">
+    <thead><tr><th scope="col">Worker</th><th scope="col">Kinds</th><th scope="col">Connection</th><th scope="col">Since (UTC)</th></tr></thead>
+    <tbody>{% for worker in workers %}<tr>
+      <th scope="row">{{ worker.id }}</th>
+      <td data-label="Kinds">{{ worker.kinds }}</td>
+      <td data-label="Connection">{{ worker.transport }}</td>
+      <td data-label="Since (UTC)">{{ worker.since }}</td>
+    </tr>{% endfor %}</tbody>
+  </table>{% endif %}
+</section>

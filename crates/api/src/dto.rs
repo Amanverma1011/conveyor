@@ -108,6 +108,9 @@ pub struct ListQuery {
     /// Needs `queue`.
     #[garde(length(bytes, min = 1, max = limits::MAX_GROUP_KEY_LEN))]
     pub group_key: Option<String>,
+    /// Needs `queue`.
+    #[garde(length(bytes, min = 1, max = limits::MAX_KIND_LEN))]
+    pub kind: Option<String>,
     /// `next_before` from the previous page.
     #[garde(length(bytes, min = 1, max = 64))]
     pub before: Option<String>,
@@ -140,6 +143,9 @@ pub struct ScheduleRequest {
     pub max_attempts: Option<i32>,
     #[garde(range(min = *limits::TIMEOUT_SECS_RANGE.start(), max = *limits::TIMEOUT_SECS_RANGE.end()))]
     pub timeout_secs: Option<i32>,
+    /// Each tick waits a random time up to this many seconds. 0 if absent.
+    #[garde(range(min = *limits::JITTER_SECS_RANGE.start(), max = *limits::JITTER_SECS_RANGE.end()))]
+    pub jitter_secs: Option<i16>,
     #[serde(default = "enabled_default")]
     #[garde(skip)]
     pub enabled: bool,
@@ -162,6 +168,7 @@ impl ScheduleRequest {
             priority: self.priority.unwrap_or(defaults.priority),
             max_attempts: self.max_attempts.unwrap_or(defaults.max_attempts),
             timeout_secs: self.timeout_secs.unwrap_or(defaults.timeout_secs),
+            jitter_secs: self.jitter_secs.unwrap_or(defaults.jitter_secs),
             enabled: self.enabled,
             ..defaults
         }

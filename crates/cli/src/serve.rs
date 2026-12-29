@@ -65,11 +65,11 @@ pub async fn run(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
     let sockets = WorkerSockets::new(socket_config, shutdown.clone());
     let waker = sockets.clone();
     let listener_task = conveyor_postgres::spawn_listener(pool, move |queue| waker.wake(queue));
-    let state = AppState {
+    let state = AppState::new(
         store,
-        access: Access::new(args.auth_mode(), args.key_rate_per_sec),
-        sockets: sockets.clone(),
-    };
+        Access::new(args.auth_mode(), args.key_rate_per_sec),
+        sockets.clone(),
+    );
     let listener = tokio::net::TcpListener::bind(&args.bind)
         .await
         .with_context(|| format!("binding {}", args.bind))?;

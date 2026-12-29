@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{% if retry %}Retry{% else %}Cancel{% endif %} dead jobs{% endblock %}
+{% block body %}
+<main class="narrow">
+  {% if count == 0 %}
+  <h1>No jobs picked</h1>
+  <p>Tick the jobs you mean, or “All dead jobs that match”.</p>
+  <p><a href="{{ back }}">Back to the list</a></p>
+  {% else %}
+  <h1>{% if retry %}Retry{% else %}Cancel{% endif %} {{ count_text }} dead {% if count == 1 %}job{% else %}jobs{% endif %}?</h1>
+  <p>Queue <strong>{{ jobs.queue }}</strong>{% if let Some(kind) = jobs.kind %}, kind <strong>{{ kind }}</strong>{% endif %}{% if let Some(group) = jobs.group_key %}, group <strong>{{ group }}</strong>{% endif %}.</p>
+  <p>{% if retry %}They run again as soon as a worker is free, with all their attempts.{% else %}They will not run again, and they are deleted with other finished jobs.{% endif %}
+  {% if capped %} There are more; this changes the newest {{ count_text }}, and you can repeat it.{% endif %}</p>
+  <form method="post" action="/ui/dead" class="row">
+    <input type="hidden" name="queue" value="{{ jobs.queue }}">
+    {% if let Some(kind) = jobs.kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+    {% if let Some(group) = jobs.group_key %}<input type="hidden" name="group" value="{{ group }}">{% endif %}
+    {% if let Some(ids) = jobs.ids %}{% for id in ids %}<input type="hidden" name="id" value="{{ id }}">{% endfor %}{% else %}<input type="hidden" name="all" value="yes">{% endif %}
+    <button name="action" value="{% if retry %}retry{% else %}cancel{% endif %}"{% if !retry %} class="danger"{% endif %}>{% if retry %}Retry{% else %}Cancel{% endif %} {{ count_text }}</button>
+    <a href="{{ back }}">Back to the list</a>
+  </form>
+  {% endif %}
+</main>
+{% endblock %}
