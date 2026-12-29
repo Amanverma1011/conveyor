@@ -38,7 +38,7 @@
 | `crates/e2e` | Integration tests against a real Postgres; helpers in `src` |
 | `xtask` | `cargo docker-build` and `cargo docker-push` |
 | `examples` | Samples built on the TypeScript SDK. The Rust ones are in `crates/client/examples` |
-| `deploy` | Kubernetes manifests, alert rules |
+| `deploy` | Kubernetes manifests, smoke test for a deployment, alert rules |
 | `docs/DECISIONS.md` | Why things are the way they are. Read the ADR before changing its subject |
 
 ## Before you say you're done

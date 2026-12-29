@@ -8,7 +8,7 @@
 > Workers claim jobs with `SELECT FOR UPDATE SKIP LOCKED`, hold a lease with a fencing
 > token, and heartbeat it. If a worker crashes, the lease expires and the job is
 > retried elsewhere, and a stale worker that wakes up late can't overwrite the
-> result. It runs on Kubernetes with workers autoscaled by KEDA on queue depth. On my
+> result. It runs on Kubernetes with workers autoscaled on queue depth (KEDA) or CPU. On my
 > laptop it drains about 11,000 jobs a second with under 5 ms p99 pickup latency, and the
 > benchmark verifies zero duplicate executions."
 
@@ -68,13 +68,14 @@ job id as an idempotency key downstream. That's the same contract as Sidekiq.
 Transactional enqueue (the job commits with the order or not at all), one less
 stateful system, and SQL for debugging. The cost is a throughput ceiling around
 the database's commit rate. I measured where it flattens, about 10–12k jobs/s on a
-laptop, and I know the next four steps (ADR-007): batch completions,
+laptop, and I know the next steps (ADR-007), after batching completions (ADR-029):
 `synchronous_commit = off` for completions only, moving finished rows out of the hot
 table, sharding queues across databases. Past ~50k/s I'd use Kafka.
 
 ### 6. How does it scale on Kubernetes?
-API: stateless, HPA on CPU. Workers: KEDA scales on `count(*)` of ready jobs, served
-by a partial index, targeting 200 per replica. Not CPU, because I/O-bound workers
+API: stateless, HPA on CPU. Workers: an HPA on CPU in the base manifests, because it works in
+any cluster, and as an option KEDA, which scales on `count(*)` of ready jobs, served
+by a partial index, targeting 200 per replica. That is the better signal than CPU, because I/O-bound workers
 sit at low CPU while the backlog grows. Scale up fast (100% per 15 s), down slowly
 (25% per minute after 2 minutes) to avoid flapping.
 
@@ -185,7 +186,7 @@ completed one by one, because waiting for a lock while holding many invites dead
 
 | Question | Answer |
 |---|---|
-| What breaks first at 10x load? | Commit rate on completions. Fix: batch acks, async commit for acks |
+| What breaks first at 10x load? | Commit rate on completions. Completions are already batched; next is async commit for them |
 | What if Postgres goes down? | API returns 503, readiness fails, workers back off; liveness stays green so pods aren't restarted. Nothing is lost: all state is in Postgres. HA comes from a managed primary/standby |
 | Table bloat? | Each job is updated 2–3 times. Autovacuum at 2% for `jobs`, partial indexes so the claim path ignores dead history, batched purge after retention |
 | A poison job that always crashes the worker process? | It burns its attempts via lease expiry and ends up dead, visible in `conveyor_queue_dead`. In-process panics are already caught |

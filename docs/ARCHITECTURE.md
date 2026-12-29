@@ -9,13 +9,13 @@ flowchart TB
         OPS[On-call / admin]
     end
 
-    subgraph API["conveyor-api pods (2–10, HPA on CPU)"]
+    subgraph API["conveyor-api pods (2–6, HPA on CPU)"]
         R[Axum router<br/>auth, limits, request ids]
         WS[Worker sockets<br/>claim · renew · ack for remote workers]
         M[Maintenance loop<br/>reaper · cron · purge · gauges]
     end
 
-    subgraph WRK["conveyor-worker pods (1–20, KEDA on queue depth)"]
+    subgraph WRK["conveyor-worker pods (autoscaled)"]
         CL[Claim loop]
         H1[Handler task]
         H2[Handler task]
@@ -24,7 +24,7 @@ flowchart TB
 
     PG[(PostgreSQL<br/>jobs · job_attempts · schedules<br/>worker_sessions · pauses · limits)]
     PROM[Prometheus]
-    KEDA[KEDA]
+    KEDA[KEDA, optional]
 
     TSW[Workers in other languages] <-->|WebSocket /v1/workers/connect| WS
     WS --> PG
@@ -362,9 +362,10 @@ hash. Forms and WebSockets are accepted only from the dashboard's own origin.
 | Object | Purpose |
 |---|---|
 | `Deployment conveyor-api` (2+ replicas) | API + maintenance. `initContainer` runs `conveyor migrate` (advisory-locked). Rolling update with `maxUnavailable: 0`, `preStop` sleep so endpoints drain first |
-| `HPA conveyor-api` | CPU 70%, 2–10 replicas |
+| `HPA conveyor-api` | CPU 70%, 2–6 replicas |
 | `Deployment conveyor-worker` | `terminationGracePeriodSeconds: 35` > drain grace (25 s) |
-| `ScaledObject conveyor-worker` (KEDA) | Replicas = ready jobs / 200, 1–20; scale up fast, down slowly |
+| `HPA conveyor-worker` | CPU 70%, 2–10 replicas. Works in any cluster |
+| `ScaledObject conveyor-worker` (component `keda`, optional) | Replaces that HPA. Replicas = ready jobs / 200, 1–10; scale up fast, down slowly |
 | `PodDisruptionBudget` ×2 | Node drains never take all API pods or more than 25% of workers |
 | Namespace `pod-security: restricted` | Non-root, no privilege escalation, read-only root FS, all capabilities dropped |
 

@@ -97,7 +97,8 @@ sdk/
   typescript/ TypeScript SDK
 examples/     samples built on the TypeScript SDK
 deploy/
-  k8s/        Kustomize base + local overlay (kind)
+  k8s/        Kustomize base, KEDA component, local and production overlays
+  smoke-test.mts  checks a running deployment
   monitoring/ alert rules and dashboard queries
 docs/         PRD, ARCHITECTURE, DECISIONS, SETUP, DEPLOY, USAGE, INTERVIEW
 .github/      workflows, Renovate configuration, issue and pull request templates

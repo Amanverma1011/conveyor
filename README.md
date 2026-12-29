@@ -91,7 +91,7 @@ curl -X POST localhost:8080/v1/jobs \
 curl localhost:8080/v1/queues/default/stats -H 'authorization: Bearer dev-token'
 ```
 
-Without Docker, see [docs/SETUP.md](docs/SETUP.md). For Kubernetes (kind + KEDA), see
+Without Docker, see [docs/SETUP.md](docs/SETUP.md). For Kubernetes, see
 [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Using it as a library
@@ -137,12 +137,12 @@ flowchart LR
     C[Clients] -->|HTTP /v1| API
     subgraph K8s[Kubernetes]
         API[conveyor-api<br/>Axum, HPA on CPU<br/>+ maintenance loop]
-        W[conveyor-worker<br/>KEDA on queue depth]
+        W[conveyor-worker<br/>HPA on CPU, or KEDA<br/>on queue depth]
     end
     API -->|enqueue + NOTIFY| PG[(PostgreSQL)]
     W -->|claim SKIP LOCKED<br/>heartbeat, complete| PG
     PG -.->|LISTEN| W
-    KEDA[KEDA] -->|count ready jobs| PG
+    KEDA[KEDA, optional] -->|count ready jobs| PG
     KEDA -->|scale| W
 ```
 
@@ -175,9 +175,10 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   races, cron exactly-once across 8 schedulers, cancellation, limits and pauses across workers, handler panics, timeouts,
   stuck heartbeats and graceful drain, some of them through the HTTP router and real
   WebSocket connections. One suite runs every SDK against a real server.
-- CI: fmt, clippy, tests on Postgres 18, a benchmark smoke run, `cargo-deny`
-  (advisories, licenses and sources), kubeconform on the rendered manifests, and a
-  Docker build.
+- CI: fmt, clippy, tests on Postgres 18 and 19, a benchmark smoke run, `cargo-deny`
+  (advisories, licenses and sources), kubeconform on the rendered manifests, a
+  Docker build, and a deployment to a kind cluster that is checked from the outside: a killed
+  worker, a rolling update with an open WebSocket, scaling with KEDA.
 - Separate workflows: CodeQL, gitleaks, a review of new dependencies, and Renovate for
   updates.
 
@@ -189,7 +190,7 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | Components, job lifecycle, sequence diagrams, schema, Kubernetes topology |
 | [DECISIONS](docs/DECISIONS.md) | Each design choice, the alternatives, and the numbers behind it |
 | [SETUP](docs/SETUP.md) | Local development and tests |
-| [DEPLOY](docs/DEPLOY.md) | Kubernetes, KEDA, production checklist |
+| [DEPLOY](docs/DEPLOY.md) | Kubernetes, autoscaling, production checklist |
 | [USAGE](docs/USAGE.md) | HTTP API, writing handlers, WebSocket protocol, configuration |
 | [INTERVIEW](docs/INTERVIEW.md) | How to explain this project, with likely questions and answers |
 | [CHANGELOG](CHANGELOG.md) | What changed |

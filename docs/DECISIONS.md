@@ -162,6 +162,9 @@ brief lulls do not cause thrashing.
 The API is request/response and CPU-bound on JSON and TLS, so CPU is the right signal
 there.
 
+*Changed by ADR-031: KEDA is now an optional component, and its query counts with
+`ready_jobs()`, which leaves out paused jobs.*
+
 ---
 
 ## ADR-009: LISTEN/NOTIFY for wakeups, polling as the fallback
@@ -556,3 +559,20 @@ searching jobs by kind.
   page that says how many it will be.
 - **A session instead of the key in the cookie.** A stolen cookie is worth at most 12 hours, and
   nothing on the API.
+
+---
+
+## ADR-031: The base manifests need no add-on
+
+The base used to contain a `ScaledObject`, so `kubectl apply` failed on a cluster without KEDA.
+
+- **CPU autoscaler for workers in the base, KEDA as a Kustomize component.** The CPU autoscaler
+  is the weaker signal (ADR-008), but it works anywhere. The component deletes it and adds the
+  `ScaledObject`, because two autoscalers on one Deployment work against each other.
+- **Smaller pools and maximums.** 10 connections per pod, at most 6 API pods and 10 workers.
+  Every pod at its maximum, in the middle of a rollout, needs 200 connections. Before, the
+  autoscalers could ask for more than a normal Postgres allows.
+- **Both an Ingress and a Gateway route as examples.** ingress-nginx is retired, but many
+  clusters still run it.
+- **The deployment is tested as a deployment.** `deploy/smoke-test.mts` uses only the public API
+  and `kubectl`. CI runs it on kind, with the image it just built.

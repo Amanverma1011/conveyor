@@ -64,7 +64,7 @@ back, a receipt goes out for an order that does not exist.
 | Throughput on a single Postgres | > 5,000 jobs/s | 10,400–11,500 jobs/s (4 workers, laptop); not measured again since: ADR-020 and ADR-023 each cost about 15% |
 | Duplicate execution without a crash | 0 | 0 across all benchmark and test runs |
 | Lost jobs on worker crash or deploy | 0 | covered by fencing, reaper and drain tests |
-| API and workers | stateless, horizontally scalable | yes; KEDA and HPA |
+| API and workers | stateless, horizontally scalable | yes; HPA, or KEDA on queue depth for workers |
 | Security | auth on the API, no secret in responses or logs, non-root containers | API keys with roles and queue limits, stored as hashes; lease token never serialized, distroless non-root |
 
 ## Non-goals

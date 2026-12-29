@@ -39,6 +39,8 @@ Nothing has been released yet: there is no version tag, and the workspace versio
   cancel, pause, resume and run now.
 - `jitter_secs` for schedules, and routes to pause, resume and run them.
 - `kind` as a filter when listing jobs.
+- Kubernetes: a KEDA component, a production overlay with an Ingress and a Gateway route, and
+  `deploy/smoke-test.mts`, which checks a running deployment.
 - `--socket-*` settings for the timings of worker connections.
 - On the worker WebSocket, `drain` from the worker and `retry_after_secs` in an `ack`.
 - Alert rules and dashboard queries in `deploy/monitoring`.
@@ -51,6 +53,9 @@ Nothing has been released yet: there is no version tag, and the workspace versio
   development, `--dev-no-auth` turns authentication off.
 - **Breaking:** on the worker WebSocket the worker sends `ping` and the server answers with
   `pong`.
+- **Breaking:** the base manifests scale workers on CPU and need no add-on. To keep scaling on
+  queue depth, add `deploy/k8s/components/keda` and delete the HPA `conveyor-worker`. Pods open
+  at most 10 database connections, and the maximums are 6 API pods and 10 workers.
 - Completions that arrive together are written in one statement.
 - The succeeded count in queue stats comes from counters instead of reading the jobs.
 - Cancelling a dead job is allowed and takes it off the dead list. It was a `409`.
