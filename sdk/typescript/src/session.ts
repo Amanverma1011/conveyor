@@ -5,6 +5,9 @@
 
 import { type AckOutcome, type ClientFrame, type HelloFrame, type JobFrame, closeCodes, parseServerFrame, protocolVersion } from './protocol.ts'
 
+const minPingMs = 10
+const maxPingMs = 60_000
+
 export interface JobContext {
     jobId: string
     kind: string
@@ -145,10 +148,12 @@ export class Session {
     }
 
     #onHello(frame: HelloFrame): void {
-        this.#options.log(`connected to conveyor, session ${frame.session_id}`)
+        this.#options.log(`connected to conveyor, session ${frame.session_id.replace(/\n|\r/g, '')}`)
         this.#silenceMs = frame.silence_timeout_ms
+        // a wrong interval must neither flood the server nor stop the pings
+        const pingMs = Math.min(Math.max(frame.ping_interval_ms, minPingMs), maxPingMs)
         const begun = Date.now()
-        this.#timers.push(setInterval(() => this.#send({ type: 'ping', t: Date.now() - begun }), frame.ping_interval_ms))
+        this.#timers.push(setInterval(() => this.#send({ type: 'ping', t: Date.now() - begun }), pingMs))
     }
 
     #onClose(code: number, reason: string): void {
