@@ -16,8 +16,7 @@ use conveyor_postgres::PgJobStore;
 use conveyor_runtime::{CancellationToken, Handlers};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
-
-const SECRET: &str = "a-secret-of-more-than-32-characters";
+use uuid::Uuid;
 
 type Seen = Arc<Mutex<Vec<(HeaderMap, Bytes)>>>;
 
@@ -57,9 +56,10 @@ async fn receiver() -> (String, Seen) {
 }
 
 /// Delivers one job to `url` and waits until it ends.
-async fn run(store: &Arc<PgJobStore>, url: &str, reach: Reach, max_attempts: i32) -> Job {
+async fn run(store: &Arc<PgJobStore>, url: &str, reach: Reach, max_attempts: i32) -> (Job, String) {
     let q = queue();
-    let endpoints = json!([{ "kind": "email.send", "url": url, "secret": SECRET }]);
+    let secret = Uuid::new_v4().to_string();
+    let endpoints = json!([{ "kind": "email.send", "url": url, "secret": secret }]);
     let endpoints = Endpoints::from_json(&endpoints.to_string(), reach).unwrap();
     let handlers = Deliveries::new(endpoints)
         .unwrap()
@@ -80,14 +80,14 @@ async fn run(store: &Arc<PgJobStore>, url: &str, reach: Reach, max_attempts: i32
     };
     shutdown.cancel();
     worker.await.unwrap();
-    job
+    (job, secret)
 }
 
 #[tokio::test]
 async fn a_delivery_is_signed_and_carries_the_job() {
     let store = Arc::new(store().await);
     let (url, seen) = receiver().await;
-    let job = run(&store, &format!("{url}/200"), Reach::AnywhereInsecure, 1).await;
+    let (job, secret) = run(&store, &format!("{url}/200"), Reach::AnywhereInsecure, 1).await;
     assert_eq!(job.state, JobState::Succeeded);
     let (headers, body) = seen.lock().unwrap()[0].clone();
     let timestamp: i64 = headers[TIMESTAMP_HEADER].to_str().unwrap().parse().unwrap();
@@ -95,7 +95,7 @@ async fn a_delivery_is_signed_and_carries_the_job() {
     assert!((0..5).contains(&age), "signed {age} s ago");
     assert_eq!(
         headers[SIGNATURE_HEADER],
-        sign(SECRET, timestamp, &body).unwrap()
+        sign(&secret, timestamp, &body).unwrap()
     );
     let body: Value = serde_json::from_slice(&body).unwrap();
     let expected = json!({
