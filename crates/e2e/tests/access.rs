@@ -190,9 +190,9 @@ async fn a_secret_is_shown_once_and_a_revoked_key_stops_working() {
 async fn unknown_secrets_are_refused() {
     let (app, _) = app().await;
     let made_up = format!("cvk_{}", "0".repeat(64));
-    for secret in ["", "nonsense", made_up.as_str()] {
+    for (idx, secret) in ["", "nonsense", made_up.as_str()].into_iter().enumerate() {
         let reply = call_as(&app, secret, "GET", "/v1/schedules", None, &[]).await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "`{secret}`");
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "case #{idx}");
     }
 }
 
