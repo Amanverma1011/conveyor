@@ -1,6 +1,8 @@
 //! `conveyor keys`: manage API keys from a shell that can reach the database, which is
 //! how the first admin key is made.
 
+use std::io::Write;
+
 use anyhow::Context;
 use conveyor_core::{ApiKey, KeyStore, NewApiKey};
 use conveyor_postgres::PgJobStore;
@@ -24,8 +26,14 @@ pub async fn run(store: &PgJobStore, command: KeysCommand) -> anyhow::Result<()>
             };
             let key = store.create_key(key, &secret.hash()).await?;
             print(&key);
-            println!("Secret generated and stored as a hash only.");
-            println!("Save the secret now: it is not stored and cannot be shown again.");
+            // the only time anyone sees the secret, so it must be printed: to the person
+            // at the terminal, never to the log
+            let mut terminal = std::io::stdout().lock();
+            writeln!(terminal, "secret: {}", secret.as_str())?;
+            writeln!(
+                terminal,
+                "Save the secret now: it is not stored and cannot be shown again."
+            )?;
         }
         KeysCommand::List => {
             for key in store.list_keys().await? {

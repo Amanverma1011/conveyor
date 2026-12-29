@@ -90,7 +90,7 @@ crates/
   delivery/   jobs sent to HTTPS endpoints
   api/        Axum router
   client/     Rust SDK
-  cli/        the `conveyor` binary (migrate | serve | work | bench)
+  cli/        the `conveyor` binary (migrate | serve | keys | work | bench)
   e2e/        integration tests against real Postgres
 xtask/        `cargo docker-build` and `cargo docker-push`
 sdk/
