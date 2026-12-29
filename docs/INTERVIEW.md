@@ -109,8 +109,9 @@ behalf, keeps the lease tokens and renews them, and sends jobs by id and attempt
 the worker acks. Writes still go through the token, so fencing is unchanged and a
 stale ack is rejected. Application-level ping/pong closes a silent socket in 2.5 s
 and its jobs are retried at once; credits bound unacked jobs; a reconnect with the
-same worker id replaces the old session. *Proof:* `tests/sockets.rs` and
-`examples/ts-worker` (ADR-016).
+same worker id replaces the old session. *Proof:* `tests/sockets.rs`
+(ADR-016). For TypeScript and Rust the SDKs do this; one conformance test runs both
+through the same scenarios, a server restart included (ADR-027).
 
 ### 12. How do you cancel a job that is already running?
 The server can't reach into a worker, and clearing the lease would look like a crash. So
@@ -143,6 +144,12 @@ so a stolen backup opens nothing. Each replica caches a key for five seconds, wh
 the check off the hot path and bounds how long a revoked key still works; an open worker
 connection is checked again every five seconds. *Proof:* `tests/access.rs` calls every
 route with every role (ADR-026).
+
+### 17. How do you run a job on a platform without long-lived connections?
+conveyor sends it over HTTPS, signed with HMAC and a timestamp. The dangerous part is making
+the queue call arbitrary hosts, so endpoints are configured per job kind and never come from
+the payload, and the resolved address is checked and then used for the connection. *Proof:*
+`tests/delivery.rs`, and the address list in `crates/delivery/src/address.rs` (ADR-028).
 
 ## Code-quality talking points
 

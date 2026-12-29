@@ -16,8 +16,9 @@ Nothing has been released yet: there is no version tag, and the workspace versio
   jobs, idempotency keys, cron schedules, queue stats and Prometheus metrics.
 - The `conveyor` binary with `migrate`, `serve`, `work` and `bench`, a container image,
   a Compose file, and Kubernetes manifests with autoscaling on queue depth.
-- Workers in any language over a WebSocket at `GET /v1/workers/connect`, with a sample
-  TypeScript worker in `examples/ts-worker`.
+- Workers in any language over a WebSocket at `GET /v1/workers/connect`.
+- SDKs for Rust (`crates/client`) and TypeScript (`sdk/typescript`), with samples.
+- Jobs delivered over HTTPS to configured endpoints, signed (`--endpoints-file`).
 - `POST /v1/jobs/batch`: up to 500 jobs, all or none.
 - `enqueue_in`: enqueue from Rust inside your own transaction.
 - Cancelling a running job. The API answers `202` and the worker stops the handler at
@@ -35,6 +36,7 @@ Nothing has been released yet: there is no version tag, and the workspace versio
 - API keys with a role (`producer`, `worker`, `admin`), optional queue limits and a request
   rate: `conveyor keys` and `/v1/keys`. `CONVEYOR_API_TOKEN` is now the root token.
 - `--socket-*` settings for the timings of worker connections.
+- On the worker WebSocket, `drain` from the worker and `retry_after_secs` in an `ack`.
 - Alert rules and dashboard queries in `deploy/monitoring`.
 - `cargo docker-build` and `cargo docker-push`, an `.env.example`, and a dependency
   layer in the image build.

@@ -183,6 +183,9 @@ Rules for handlers:
 
 ## Workers in other languages (WebSocket)
 
+For Rust and TypeScript use the SDKs: [conveyor-client](../crates/client) and
+[conveyor-sdk](../sdk/typescript). This is the protocol they speak.
+
 Connect to `GET /v1/workers/connect` with a `worker` key. All
 frames are JSON text with a `type`. The server keeps the lease tokens; you refer to
 a job by `job_id` and `attempt`.
@@ -192,19 +195,61 @@ a job by `job_id` and `attempt`.
 | → | `{"type":"hello","protocol":1,"worker_id","queue","kinds":[...],"credits"}` | First frame, within 2 s. `credits` = most unacked jobs (1..=256) |
 | ← | `{"type":"hello","protocol":1,"session_id","ping_interval_ms","silence_timeout_ms","credits"}` | Handshake accepted |
 | ← | `{"type":"job","job_id","attempt","max_attempts","kind","payload","timeout_secs"}` | Only kinds you listed |
-| → | `{"type":"ack","job_id","attempt","outcome":"ok"\|"retryable"\|"permanent","message"}` | Frees one credit |
+| → | `{"type":"ack","job_id","attempt","outcome":"ok"\|"retryable"\|"permanent","message","retry_after_secs"}` | Frees one credit. `message` and `retry_after_secs` are optional; the latter is the shortest wait before a retry, at most 24 h |
 | ← | `{"type":"cancel","job_id","attempt"}` | The server gave this attempt up (cancelled by an operator, lease lost or not renewed in time, or timed out): stop the work, an ack is ignored |
 | → | `{"type":"ping","t"}` | Every `ping_interval_ms` (1 s). `t` is your own clock. Silence over `silence_timeout_ms` (2.5 s) closes the socket |
 | ← | `{"type":"pong","t"}` | Your `t`, to measure the round trip |
 | ← | `{"type":"drain"}` | Server shutting down: finish and ack what you hold |
+| → | `{"type":"drain"}` | You are shutting down: no more jobs come, and the server closes with 1000 after your last ack |
 
-Close codes: 4000 heartbeat timeout, 4001 replaced by a newer connection with the
+Close codes: 1000 drained at your request, 4000 heartbeat timeout, 4001 replaced by a newer connection with the
 same `worker_id`, 4002 no `hello` in time, 4003 second `hello`, 4004 not reading
 fast enough, 4005 API key revoked, 1008 invalid frame or a queue the key may not use, 1001
 server going away. On any disconnect the jobs
 you held are retried. Reconnect with backoff. An ack for an attempt you no longer
-hold (timed out, or reassigned) is ignored. A sample TypeScript worker is in
-[`examples/ts-worker`](../examples/ts-worker).
+hold (timed out, or reassigned) is ignored.
+
+## HTTP delivery
+
+For code that cannot hold a connection open, such as an edge function, a worker can send jobs
+to an HTTPS endpoint. Each endpoint handles one job kind. They are listed in a JSON file for
+`conveyor work`:
+
+```json
+[{ "kind": "welcome.send", "url": "https://jobs.example.com/run", "secret": "at least 32 characters" }]
+```
+
+```bash
+conveyor work --queue default --endpoints-file /etc/conveyor/endpoints.json
+```
+
+The file holds secrets, so mount it from a secret store. A producer enqueues the kind as usual
+and does not know how it is run; limits, pauses and metrics per kind work as for any other.
+
+Each attempt is one `POST`:
+
+```json
+{ "job_id": "...", "kind": "welcome.send", "attempt": 1, "max_attempts": 5, "payload": {} }
+```
+
+| Header | Value |
+|---|---|
+| `conveyor-timestamp` | Seconds since 1970 when the request was signed |
+| `conveyor-signature` | `v1=` and the hex HMAC-SHA256 of `{timestamp}.{body}` with the endpoint's secret |
+
+The receiver must check both, and refuse old timestamps; `verifyDelivery` of the
+[TypeScript SDK](../sdk/typescript) does. `job_id` is the same for every attempt.
+
+| Answer | Then |
+|---|---|
+| 2xx | The job succeeded |
+| 429, 5xx, no answer | Retried with backoff, no sooner than `Retry-After` (seconds or a date, at most 24 h) |
+| Anything else | The job is dead. Redirects are not followed |
+
+`timeout_secs` of the job bounds each request. Only HTTPS and public addresses are allowed. The
+check runs on the address that a name resolves to when the request is made.
+`--dev-insecure-endpoints` lifts both rules for local development. A full example is
+[`examples/edge`](../examples/edge).
 
 ### Enqueue in the same transaction as your write
 
@@ -268,6 +313,8 @@ COMMIT;
 | `--claim-batch` | `CONVEYOR_CLAIM_BATCH` | 16 | work |
 | `--oldest-percent` | `CONVEYOR_OLDEST_PERCENT` | 10 | work; share of claims taken oldest first whatever the priority, 0 for strict priority |
 | `--lease-secs` | `CONVEYOR_LEASE_SECS` | 10 | work; delay before a crashed worker's jobs are retried |
+| `--endpoints-file` | `CONVEYOR_ENDPOINTS_FILE` | none | work; [HTTPS endpoints](#http-delivery) to deliver jobs to |
+| `--dev-insecure-endpoints` | `CONVEYOR_DEV_INSECURE_ENDPOINTS` | false | work; allow plain HTTP and private addresses, for local development only |
 | `--worker-id` | `CONVEYOR_WORKER_ID` | `$HOSTNAME-pid` | work |
 | `--metrics-bind` | `CONVEYOR_METRICS_BIND` | `0.0.0.0:9090` | serve, work |
 | `--shutdown-grace-secs` | `CONVEYOR_SHUTDOWN_GRACE_SECS` | 25 | work |

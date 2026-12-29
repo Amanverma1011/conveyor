@@ -4,6 +4,8 @@
 
 - Rust (stable, 1.94+): https://rustup.rs
 - PostgreSQL 14+ (Docker, a local install, or a hosted database). CI tests on 18
+- Node 22.18+ for the TypeScript SDK and its part of the tests. Without it those tests are
+  skipped with a message; `CONVEYOR_REQUIRE_TS=1` makes them fail instead
 - Optional: Docker (for `docker compose`), `kind` + `kubectl` (for Kubernetes)
 
 On Windows the MSVC build tools are required by Rust (the rustup installer offers them).
@@ -37,6 +39,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                 # needs TEST_DATABASE_URL
 cargo deny check                       # cargo install cargo-deny
+(cd sdk/typescript && npm install && npm run typecheck && npm test)
 ```
 
 ## Run
@@ -80,14 +83,19 @@ Prints a markdown table. The benchmark fails if any job ran more than once.
 
 ```
 crates/
+  protocol/   message types shared by the server and the Rust client (no IO)
   core/       domain model, rules, JobStore trait (no IO)
   postgres/   JobStore on Postgres + migrations/
   runtime/    Worker and maintenance loops
+  delivery/   jobs sent to HTTPS endpoints
   api/        Axum router
+  client/     Rust SDK
   cli/        the `conveyor` binary (migrate | serve | work | bench)
   e2e/        integration tests against real Postgres
 xtask/        `cargo docker-build` and `cargo docker-push`
-examples/     TypeScript worker for the WebSocket protocol
+sdk/
+  typescript/ TypeScript SDK
+examples/     samples built on the TypeScript SDK
 deploy/
   k8s/        Kustomize base + local overlay (kind)
   monitoring/ alert rules and dashboard queries

@@ -56,6 +56,12 @@ people's data.
   WebSocket worker.
 - Database errors are logged, never returned to clients.
 
+**HTTP delivery**
+
+- Jobs go only to endpoints from the worker's configuration, over HTTPS, to public addresses.
+  Names are checked after resolving, and redirects and proxies are not used.
+- Requests are signed with HMAC-SHA256 and a timestamp.
+
 **Containers**
 
 - Distroless image, non-root UID 65532, read-only root filesystem, all capabilities
@@ -65,7 +71,7 @@ people's data.
 
 - `unsafe_code = "forbid"` in the workspace.
 - `cargo deny`: RustSec advisories, licenses and sources.
-- CodeQL on the Rust code and the workflows, gitleaks on every push to `main` and pull
+- CodeQL on the Rust and TypeScript code and the workflows, gitleaks on every push to `main` and pull
   request, and a review of new dependencies. CodeQL and the dependency review are
   skipped while the repository is private, unless they are enabled there.
 - Renovate opens dependency updates once its token is configured.

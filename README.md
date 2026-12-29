@@ -109,9 +109,19 @@ spawn_wakeup_listener(pool, "emails".into(), worker.wake_handle());
 worker.run(shutdown_token).await;                        // drains on SIGTERM
 ```
 
-Not in Rust? Connect a worker over the WebSocket protocol at
-`GET /v1/workers/connect` ([USAGE](docs/USAGE.md#workers-in-other-languages-websocket));
-[examples/ts-worker](examples/ts-worker) is a dependency-free TypeScript worker.
+## Using it from another service
+
+A service that does not share the database needs only the URL of the API and an
+[API key](docs/USAGE.md#api-keys):
+
+| | Enqueue | Run jobs |
+|---|---|---|
+| Rust: [conveyor-client](crates/client) | yes | over a WebSocket |
+| TypeScript: [conveyor-sdk](sdk/typescript) | anywhere with `fetch` | over a WebSocket, on Node and Bun |
+| Edge functions: [sample](examples/edge) | with the TypeScript SDK | conveyor [calls them over HTTPS](docs/USAGE.md#http-delivery), signed |
+| Anything else | [HTTP API](docs/USAGE.md#http-api) | [WebSocket protocol](docs/USAGE.md#workers-in-other-languages-websocket) |
+
+Both SDKs pass the same test against a real server: `crates/e2e/tests/conformance.rs`.
 
 ## Architecture
 
@@ -133,10 +143,13 @@ The code follows ports and adapters (hexagonal), as a Cargo workspace:
 
 | Crate | Responsibility | Depends on |
 |---|---|---|
-| `conveyor-core` | Job model, validation, retry policy, cron, the `JobStore` trait. **No IO.** | nothing |
+| `conveyor-protocol` | Message types of the HTTP API and the worker WebSocket, input limits. **No IO.** | nothing |
+| `conveyor-core` | Job model, validation, retry policy, cron, the `JobStore` trait. **No IO.** | protocol |
 | `conveyor-postgres` | `JobStore` on Postgres: SQL, migrations, `LISTEN` | core |
 | `conveyor-runtime` | Worker loop, heartbeats, timeouts, graceful drain; maintenance loop | core |
-| `conveyor-api` | Axum router, DTOs, error mapping, auth, WebSocket worker sessions | core |
+| `conveyor-delivery` | Handler that sends jobs, signed, to HTTPS endpoints | core, runtime |
+| `conveyor-api` | Axum router, DTOs, error mapping, auth, WebSocket worker sessions | core, protocol |
+| `conveyor-client` | Rust SDK: enqueue over HTTP, run jobs over a WebSocket | protocol |
 | `conveyor` (cli) | Wires it together: `migrate`, `serve`, `work`, `bench` | all |
 | `conveyor-e2e` | Integration tests against real Postgres | all |
 

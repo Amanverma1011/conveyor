@@ -51,6 +51,8 @@ back, a receipt goes out for an order that does not exist.
     concurrency over all workers, without a restart.
 15. Clients use API keys with a role, optionally limited to queues and to a request rate,
     that can be revoked at any time.
+16. SDKs for Rust and TypeScript that retry, reconnect and drain in the same way.
+17. Jobs can be delivered over HTTPS to code that cannot keep a connection open.
 
 ## Non-functional requirements
 

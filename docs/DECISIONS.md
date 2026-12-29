@@ -465,3 +465,46 @@ turn off.
 
 The root token stays. It creates the first keys and lets existing installations upgrade
 without a change.
+
+---
+
+## ADR-027: SDKs on top of the public protocols, held together by one test
+
+A service in another language had to write reconnects, heartbeats, retries and shutdown itself,
+and each of those is easy to get subtly wrong.
+
+- **A protocol crate.** The message types are in `conveyor-protocol`, used by the server and by
+  the Rust client. TypeScript has its own copy of the types.
+- **One test for all SDKs.** Types do not show whether two clients behave the same. Each SDK has
+  a small program, and `tests/conformance.rs` drives all of them through the same scenarios
+  against a real server: every outcome, cancel, timeout, drain, a server restart, a refused and
+  a revoked key. The TypeScript one runs on Node and on Bun.
+- **Always an idempotency key.** A client cannot tell a lost request from a lost answer. The
+  SDKs therefore add a key to every job, so that they can retry.
+- **`drain` in both directions.** A worker that stops tells the server first. Otherwise jobs
+  would arrive while it closes, and count as failed attempts.
+- **The server times jobs out.** It sends `cancel`, so a job has one clock and one outcome.
+
+The in-process worker (`conveyor-runtime`) stays for services that share the database: one hop
+less, and no API in between.
+
+---
+
+## ADR-028: Jobs delivered over HTTPS
+
+Edge functions run when a request comes in and cannot keep a WebSocket. conveyor calls them
+instead: a handler in the ordinary worker sends the job and turns the answer into an outcome.
+
+- **One endpoint per kind, configured at the worker.** A URL in the payload would let anyone who
+  can enqueue make conveyor call any host. A table with an API to edit it would put signing
+  secrets in the database in plain text, since signing needs them back. A file from the secret
+  store has neither problem. The price is a restart to change it.
+- **Private addresses are refused on the resolved address.** The connection uses the address
+  that was checked, so a name cannot change in between. Redirects and proxies would bypass the
+  check, so neither is used.
+- **HMAC with a timestamp**, over exactly the bytes that are sent. The timestamp stops replays
+  of old requests; `job_id` handles repeats within the window.
+- **`Retry-After` only lengthens the wait.** It is capped at 24 hours, so a receiver cannot
+  park a job for good.
+
+TLS for this, the Rust client and the database is one stack: rustls with aws-lc-rs.
