@@ -76,16 +76,11 @@ pub async fn server_on(port: u16) -> Server {
     let sockets = WorkerSockets::new(config, shutdown.clone());
     let waker = sockets.clone();
     conveyor_postgres::spawn_listener(store.pool().clone(), move |queue| waker.wake(queue));
-    let state = AppState {
-        store: Arc::clone(&store),
-        access: Access::new(
-            AuthMode::Keys {
-                root_token: Some(TOKEN.into()),
-            },
-            1_000,
-        ),
-        sockets: sockets.clone(),
+    let mode = AuthMode::Keys {
+        root_token: Some(TOKEN.into()),
     };
+    let access = Access::new(mode, 1_000);
+    let state = AppState::new(Arc::clone(&store), access, sockets.clone());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .unwrap();

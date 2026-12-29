@@ -26,6 +26,9 @@ tokio-tungstenite.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+reqwest.workspace = true
+rustls.workspace = true
+url.workspace = true
 conveyor-delivery.workspace = true
 time.workspace = true
 
