@@ -250,7 +250,7 @@ mod tests {
         assert!(!format!("{secret:?}").contains("abab"));
         assert!(!secret.hash().as_str().contains("abab"));
         for bad in ["", "cvk_", "cvk_zz", &secret.as_str()[1..]] {
-            assert_eq!(KeySecret::parse(bad), None, "{bad}");
+            assert_eq!(KeySecret::parse(bad), None);
         }
     }
 

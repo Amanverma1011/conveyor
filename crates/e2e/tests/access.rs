@@ -192,7 +192,7 @@ async fn unknown_secrets_are_refused() {
     let made_up = format!("cvk_{}", "0".repeat(64));
     for secret in ["", "nonsense", made_up.as_str()] {
         let reply = call_as(&app, secret, "GET", "/v1/schedules", None, &[]).await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "`{secret}`");
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     }
 }
 
