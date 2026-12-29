@@ -19,6 +19,8 @@ root token set with `CONVEYOR_API_TOKEN`. Errors always look like:
 | `rate_limited` | 429 | The key sent too many requests; wait for `Retry-After` seconds |
 | `unavailable` | 503 | Database unreachable; retry with backoff |
 
+The [dashboard](#dashboard) is at `/ui` on the same port.
+
 ### API keys
 
 A key has one role:
@@ -89,13 +91,15 @@ are rejected.
 |---|---|
 | `GET /v1/jobs/{id}` | One job |
 | `GET /v1/jobs/{id}/attempts` | Every attempt, oldest first: `attempt`, `worker`, `started_at`, `finished_at`, `outcome` (`succeeded`, `failed`, `expired`, `cancelled`) and `error`. The last one has no outcome while it runs. Deleted with the job |
-| `GET /v1/jobs?queue=&state=&group_key=&limit=&before=` | Newest first; `group_key` needs `queue`; pass `next_before` from the response as `before` for the next page. A cursor stays valid after its job is purged |
-| `POST /v1/jobs/{id}/cancel` | Cancel a job. `200` if it had not started. `202` if it is running: the worker stops the handler at its next heartbeat (within about 3 s) and the job ends `cancelled`, unless it finishes first. `409` if it already ended |
+| `GET /v1/jobs?queue=&state=&kind=&group_key=&limit=&before=` | Newest first; `kind` and `group_key` need `queue`; pass `next_before` from the response as `before` for the next page. A cursor stays valid after its job is purged |
+| `POST /v1/jobs/{id}/cancel` | Cancel a job. `200` if it had not started. `202` if it is running: the worker stops the handler at its next heartbeat (within about 3 s) and the job ends `cancelled`, unless it finishes first. A dead job can be cancelled too, which takes it off the dead list. `409` if it already succeeded or was cancelled |
 | `POST /v1/jobs/{id}/retry` | Requeue a dead job with a fresh attempt budget |
 | `GET /v1/queues/{queue}/stats` | `ready`, `paused`, `scheduled`, `running`, `succeeded`, `dead`, `cancelled`, `oldest_ready_age_secs` |
 | `GET /v1/schedules` | All cron schedules |
-| `PUT /v1/schedules/{name}` | Create or replace: `{"queue","kind","payload","cron","enabled","timezone","priority","max_attempts","timeout_secs"}`; `queue`, `kind` and `cron` are required. `cron` is 5-field (`*/5 * * * *`) or 6-field with a leading seconds field. `timezone` is an IANA name (default `UTC`). Around daylight saving changes a time of day still fires once a day, and an every-hour schedule keeps its interval. Days of the week use standard numbering: 0-6 with Sunday = 0, 7 also Sunday, or names (`mon-fri`). If both day-of-month and day-of-week are restricted, a time must match both |
+| `PUT /v1/schedules/{name}` | Create or replace: `{"queue","kind","payload","cron","enabled","timezone","priority","max_attempts","timeout_secs","jitter_secs"}`; `queue`, `kind` and `cron` are required. `jitter_secs` (0 to 10, default 0) delays each tick by a random time up to that, so that schedules for the same minute do not all start at once. `cron` is 5-field (`*/5 * * * *`) or 6-field with a leading seconds field. `timezone` is an IANA name (default `UTC`). Around daylight saving changes a time of day still fires once a day, and an every-hour schedule keeps its interval. Days of the week use standard numbering: 0-6 with Sunday = 0, 7 also Sunday, or names (`mon-fri`). If both day-of-month and day-of-week are restricted, a time must match both |
 | `DELETE /v1/schedules/{name}` | Remove a schedule |
+| `POST /v1/schedules/{name}/pause` and `/resume` | Stop or continue a schedule. Ticks missed while it is paused do not fire |
+| `POST /v1/schedules/{name}/run` | Enqueue its job now, besides the ticks |
 | `GET /v1/workers/connect` | WebSocket for workers in any language (see below) |
 | `GET /healthz` | Liveness, no auth, no database |
 | `GET /readyz` | Readiness, no auth, pings the database |
@@ -180,6 +184,25 @@ Rules for handlers:
 - A worker claims only the kinds it has a handler for. During a rolling deploy a
   job of a new kind waits, with its attempts intact, until a new worker takes it. If
   no worker ever does, `conveyor_queue_unclaimed` stays above zero.
+
+## Dashboard
+
+Open `/ui` on the API's address and log in with an `admin` key or the root token. A key limited
+to queues sees only those. A login lasts 12 hours and ends at once when its key is revoked.
+Browsers keep the login only over HTTPS or on `localhost`.
+
+| Page | Shows | Does |
+|---|---|---|
+| Queues | Depth, lag, jobs done per second, failures, workers, pauses, ready jobs without a worker | |
+| One queue | The same in detail, limits, connected workers | Pause and resume the queue, a kind or a group |
+| Jobs | Search by queue, state, kind and group | Retry or cancel dead jobs, ticked or all that match, up to 10,000 at a time after a confirmation |
+| One job | Payload, last error, every attempt | Retry, cancel |
+| Schedules | When each runs and ran | Pause, resume, run now |
+
+Open pages stay current: changes arrive over a WebSocket, at most once a second. To list dead
+jobs for a bulk action, choose a queue and the state `dead`. Rates and the chart start when
+someone opens the dashboard; nothing is recorded while nobody looks. At most 200 queues are
+shown.
 
 ## Workers in other languages (WebSocket)
 

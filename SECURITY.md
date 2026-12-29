@@ -56,6 +56,14 @@ people's data.
   WebSocket worker.
 - Database errors are logged, never returned to clients.
 
+**Dashboard**
+
+- Needs an admin key. The browser gets a random session token, never the key; the cookie is
+  `HttpOnly`, `Secure` and `SameSite=Strict`, and only the token's hash is stored.
+- Job data is escaped by the templates. The content security policy allows no inline script and
+  nothing from other hosts, and other sites cannot frame it.
+- Forms and WebSockets from another origin are refused.
+
 **HTTP delivery**
 
 - Jobs go only to endpoints from the worker's configuration, over HTTPS, to public addresses.

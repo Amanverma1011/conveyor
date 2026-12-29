@@ -35,6 +35,10 @@ Nothing has been released yet: there is no version tag, and the workspace versio
 - Limits per kind over all workers: rate with burst, and jobs running at once.
 - API keys with a role (`producer`, `worker`, `admin`), optional queue limits and a request
   rate: `conveyor keys` and `/v1/keys`. `CONVEYOR_API_TOKEN` is now the root token.
+- Dashboard at `/ui`: live queues, job search, attempts, workers and schedules, with retry,
+  cancel, pause, resume and run now.
+- `jitter_secs` for schedules, and routes to pause, resume and run them.
+- `kind` as a filter when listing jobs.
 - `--socket-*` settings for the timings of worker connections.
 - On the worker WebSocket, `drain` from the worker and `retry_after_secs` in an `ack`.
 - Alert rules and dashboard queries in `deploy/monitoring`.
@@ -47,6 +51,9 @@ Nothing has been released yet: there is no version tag, and the workspace versio
   development, `--dev-no-auth` turns authentication off.
 - **Breaking:** on the worker WebSocket the worker sends `ping` and the server answers with
   `pong`.
+- Completions that arrive together are written in one statement.
+- The succeeded count in queue stats comes from counters instead of reading the jobs.
+- Cancelling a dead job is allowed and takes it off the dead list. It was a `409`.
 - A job reaches an idle WebSocket worker as soon as it is enqueued, not at the next poll.
 - **Breaking:** an idempotency key reused for a different request returns `409` instead
   of the first job.

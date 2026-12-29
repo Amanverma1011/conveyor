@@ -135,8 +135,7 @@ For real jobs that take milliseconds to seconds, workers are the bottleneck long
 before Postgres, so adding workers scales nearly linearly. For no-op-sized jobs at
 higher rates, the next steps in order of effort are:
 
-1. **Batch completions.** Collect finished leases for about 5 ms and complete them in
-   one `UPDATE … FROM unnest(ids, tokens)`. Cuts commits per job from ~1 to ~1/batch.
+1. **Batch completions.** Done, see ADR-029.
 2. **`SET LOCAL synchronous_commit = off`** for completion statements only. Losing the
    last few milliseconds of completions on a Postgres crash means those jobs run
    again, which at-least-once already allows. Enqueue stays synchronous.
@@ -508,3 +507,52 @@ instead: a handler in the ordinary worker sends the job and turns the answer int
   park a job for good.
 
 TLS for this, the Rust client and the database is one stack: rustls with aws-lc-rs.
+
+---
+
+## ADR-029: Completions share a statement, and triggers count them
+
+**Batches.** Each completion was its own commit, and commits limit throughput (ADR-007). Two
+tasks per process now write them. While one statement runs, the next completions gather and go
+out together, up to 256. A fixed wait of a few milliseconds would build larger batches, but
+make every job on a quiet system slower; this way a lone completion is written at once.
+
+- Every row is checked against its own lease token. The statement returns what it completed.
+- Rows locked by another transaction are skipped and completed one by one. Waiting for one lock
+  while holding others could deadlock with a group cancel.
+- `synchronous_commit` stays on: a caller hears "completed" only after the commit.
+- If a statement fails, none of its jobs is completed, and their leases bring them back.
+
+**Counters.** Triggers add up how attempts ended in `attempt_totals`: per statement, so a batch
+costs one update, and in eight slots per queue, so workers rarely wait for each other. Being
+triggers, they also count for workers of the previous release during a rollout. Cancelled jobs
+are counted from a partial index, because a waiting job that is cancelled has no attempt.
+
+`conveyor bench`, 20,000 jobs, 4 workers × 32, PostgreSQL 18, Linux, 2 cores, four runs of each
+in turn, no duplicates in any:
+
+| | Before | After |
+|---|---|---|
+| Drain | 5,140–5,640 jobs/s | 7,720–8,650 jobs/s |
+| Pickup p99 | 1.5–2.3 ms | 1.4–2.1 ms |
+| Bulk enqueue | 71,400–74,200 jobs/s | 61,000–62,200 jobs/s |
+
+"After" includes the cost of the counters. Enqueueing got slower because of the index for
+searching jobs by kind.
+
+---
+
+## ADR-030: The dashboard is rendered by the API
+
+- **HTML from the server, no separate app.** One binary to deploy, no second build, no package
+  tree to keep patched. Pages work without JavaScript, except for live updates.
+- **Live updates send state, not events.** Once a second the server renders the changing part of
+  the page and sends it if it is new. Following a "last seen" id or time would miss a transaction
+  that started earlier and committed later. It also needs no rendering code in the browser, so
+  job data is escaped in one place.
+- **Rates come from the counters** of ADR-029, read while someone looks. A history in the
+  database would cost writes all the time; Prometheus already keeps one.
+- **Bulk actions are bounded and confirmed.** At most 10,000 jobs per call, newest first, after a
+  page that says how many it will be.
+- **A session instead of the key in the cookie.** A stolen cookie is worth at most 12 hours, and
+  nothing on the API.

@@ -71,10 +71,11 @@ each made empty jobs about 15% slower.
 This laptop is noisy: the same drain configuration measured anywhere from 2,600
 to 11,500 jobs/s across runs on the same day, so these numbers show the order of
 magnitude, not a precise figure, and a scaling curve from it would be fiction.
-Throughput is bounded by the database's commit rate, since each completion is its
-own committed `UPDATE`. For real jobs (an HTTP call, a few ms to seconds) the
+Throughput is bounded by the database's commit rate. Completions that arrive together
+share a commit since these runs, which made the drain about 50% faster on a 2-core Linux
+machine ([ADR-029](docs/DECISIONS.md)). For real jobs (an HTTP call, a few ms to seconds) the
 worker side dominates. [DECISIONS.md](docs/DECISIONS.md#adr-007) covers the next
-steps: batched acks, `synchronous_commit = off` for the jobs table, and
+steps: `synchronous_commit = off` for the jobs table, and
 partitioning.
 
 ## Quick start
@@ -108,6 +109,12 @@ let worker = Worker::new(store, handlers, WorkerConfig::new("emails", pod_name))
 spawn_wakeup_listener(pool, "emails".into(), worker.wake_handle());
 worker.run(shutdown_token).await;                        // drains on SIGTERM
 ```
+
+## Dashboard
+
+Open http://localhost:8080/ui and log in with `dev-token`. It shows queues, workers, jobs with
+every attempt, and schedules, live. Dead jobs can be retried or cancelled there, one by one or
+together. More in [USAGE](docs/USAGE.md#dashboard).
 
 ## Using it from another service
 
@@ -148,9 +155,9 @@ The code follows ports and adapters (hexagonal), as a Cargo workspace:
 | `conveyor-postgres` | `JobStore` on Postgres: SQL, migrations, `LISTEN` | core |
 | `conveyor-runtime` | Worker loop, heartbeats, timeouts, graceful drain; maintenance loop | core |
 | `conveyor-delivery` | Handler that sends jobs, signed, to HTTPS endpoints | core, runtime |
-| `conveyor-api` | Axum router, DTOs, error mapping, auth, WebSocket worker sessions | core, protocol |
+| `conveyor-api` | Axum router, DTOs, error mapping, auth, WebSocket worker sessions, dashboard | core, protocol |
 | `conveyor-client` | Rust SDK: enqueue over HTTP, run jobs over a WebSocket | protocol |
-| `conveyor` (cli) | Wires it together: `migrate`, `serve`, `work`, `bench` | all |
+| `conveyor` (cli) | Wires it together: `migrate`, `serve`, `work`, `keys`, `bench` | all |
 | `conveyor-e2e` | Integration tests against real Postgres | all |
 
 The runtime and the API don't know Postgres exists. Swapping the store, or adding an
@@ -161,12 +168,13 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Quality gates
 
 - `clippy::pedantic` with warnings as errors, `unsafe_code = "forbid"`
-- 139 tests: 56 unit and doc tests (domain rules, cron evaluation and timezones, the
-  WebSocket protocol), and 83 integration tests against real Postgres. They cover
+- 189 tests: 71 unit and doc tests (domain rules, cron evaluation and timezones, the
+  WebSocket protocol, which addresses are private), and 118 integration tests against real
+  Postgres. They cover
   concurrent claims, lease fencing, crash recovery within seconds, idempotency
   races, cron exactly-once across 8 schedulers, cancellation, limits and pauses across workers, handler panics, timeouts,
   stuck heartbeats and graceful drain, some of them through the HTTP router and real
-  WebSocket connections.
+  WebSocket connections. One suite runs every SDK against a real server.
 - CI: fmt, clippy, tests on Postgres 18, a benchmark smoke run, `cargo-deny`
   (advisories, licenses and sources), kubeconform on the rendered manifests, and a
   Docker build.

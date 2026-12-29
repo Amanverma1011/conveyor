@@ -19,6 +19,7 @@
   value a partial index depends on as a literal, not a parameter.
 - A new way to end an attempt records it with `record_attempt!`. A query over waiting jobs
   that claims use needs `not parked`.
+- Never use `|safe` on job data in a template. New dashboard pages must fit 320 pixels.
 - `unsafe` is forbidden and `clippy::pedantic` warnings are errors. An `allow` needs a
   one-line reason.
 
@@ -32,7 +33,7 @@
 | `crates/core` | Domain model, validation, retry policy, cron, the `JobStore` trait |
 | `crates/postgres` | All SQL, and the migrations |
 | `crates/runtime` | Worker loop, one attempt's logic, maintenance loop |
-| `crates/api` | Routes, DTOs, WebSocket worker sessions (`src/ws`) |
+| `crates/api` | Routes, DTOs, WebSocket worker sessions (`src/ws`), the dashboard (`src/ui`, `templates`, `assets`) |
 | `crates/cli` | The `conveyor` binary: settings, wiring, benchmark |
 | `crates/e2e` | Integration tests against a real Postgres; helpers in `src` |
 | `xtask` | `cargo docker-build` and `cargo docker-push` |

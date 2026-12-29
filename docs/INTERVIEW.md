@@ -151,6 +151,18 @@ the queue call arbitrary hosts, so endpoints are configured per job kind and nev
 the payload, and the resolved address is checked and then used for the connection. *Proof:*
 `tests/delivery.rs`, and the address list in `crates/delivery/src/address.rs` (ADR-028).
 
+### 18. How does the dashboard stay live without missing a change?
+It sends state, not events. Once a second the server renders what is in the database and sends
+it if it differs from what the browser has. Following a "last seen" id or time would miss a
+transaction that started earlier and committed later. *Proof:* `tests/dashboard.rs` commits a job
+late and sees it arrive (ADR-030).
+
+### 19. How do you complete many jobs in one statement without breaking fencing?
+Every row is checked against its own lease token, and the statement returns the ids it
+completed; the others are reported as lost. Rows that someone else has locked are skipped and
+completed one by one, because waiting for a lock while holding many invites deadlocks. *Proof:*
+`tests/operator.rs` (ADR-029).
+
 ## Code-quality talking points
 
 - **Hexagonal layout.** The `JobStore` trait lives in `core`; the runtime and API are
@@ -186,8 +198,6 @@ the payload, and the resolved address is checked and then used for the connectio
 
 None of this exists yet.
 
-1. Batched completions plus async commit, measured with `conveyor bench` on a quieter
-   machine than a laptop (drain measured at 10.4k–11.5k jobs/s here, but runs vary).
-2. A live dashboard over WebSocket: stats coalesced into 1 s windows, catch-up then
-   live, with replay that tolerates late commits.
-3. Job dependencies (run B after A) via a `depends_on` column.
+1. Async commit for completions, measured with `conveyor bench` on a quieter machine than a
+   laptop.
+2. Job dependencies (run B after A) via a `depends_on` column.

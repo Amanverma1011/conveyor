@@ -281,13 +281,15 @@ kind_limits (
 | `jobs_created_idx (created_at desc, id desc)` | unfiltered admin listing, keyset pagination | |
 | `jobs_state_created_idx (state, created_at desc, id desc)` | listing by state (`?state=dead`), running gauge, finished counts on request | |
 | `jobs_queue_created_idx (queue, created_at desc, id desc)` | listing by queue | |
+| `jobs_kind_created_idx (queue, kind, created_at desc, id desc)` | listing by kind | |
+| `jobs_cancelled_queue_idx (queue) WHERE state='cancelled'` | cancelled count, index-only | |
 | `jobs_dead_queue_idx (queue) WHERE state='dead'` | dead gauge, index-only | Dead rows are few next to succeeded ones |
 
 The maintenance loop exports gauges once a second per API replica, so they count
 live states only (`gauges`): 0.8 ms with 1,000,000 succeeded rows in the queue,
-where the old single-scan query took 324 ms. Succeeded and cancelled totals grow
-with retention and are counted only when `GET /v1/queues/{queue}/stats` asks
-(184 ms on the same table). The list query adds only the filters present to its
+where the old single-scan query took 324 ms. Succeeded jobs are many, so triggers count
+them in `attempt_totals` and `GET /v1/queues/{queue}/stats` reads the count: 0.1 ms with
+980,000 of them, where counting the rows took 76 ms (PostgreSQL 18, Linux, 2 cores). The list query adds only the filters present to its
 `WHERE` clause, so `?state=dead` uses `jobs_state_created_idx` (0.08 ms, was
 219 ms). Measured with `EXPLAIN ANALYZE` on PostgreSQL 18, Ryzen 5 7535HS,
 Windows 11.
@@ -341,6 +343,19 @@ does not add a query to each request; a worker session checks its key every five
 
 Keys live in the table `api_keys` (id, name, role, queues, rate_per_sec, key_hash unique,
 created_at, last_used_at, revoked_at).
+
+## Dashboard
+
+`crates/api/src/ui` renders HTML from templates that are compiled into the binary, with one
+stylesheet and one small script. There is no build step and nothing is loaded from elsewhere.
+
+Each page has a part that changes. The page is sent with it filled in, together with a hash of
+it. The script then opens a WebSocket and names the page and the hash. Once a second the server
+renders that part from the database and sends it if its hash is new. The numbers of all queues
+are read at most once a second per replica and shared by everyone who looks.
+
+The browser holds a random session token in an `HttpOnly` cookie; `dashboard_sessions` holds its
+hash. Forms and WebSockets are accepted only from the dashboard's own origin.
 
 ## Kubernetes topology
 
