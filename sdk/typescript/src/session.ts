@@ -145,7 +145,8 @@ export class Session {
     }
 
     #onHello(frame: HelloFrame): void {
-        this.#options.log(`connected to conveyor, session ${frame.session_id}`)
+        const safeSessionId = frame.session_id.replace(/[\r\n]/g, '')
+        this.#options.log(`connected to conveyor, session ${safeSessionId}`)
         this.#silenceMs = frame.silence_timeout_ms
         const begun = Date.now()
         this.#timers.push(setInterval(() => this.#send({ type: 'ping', t: Date.now() - begun }), frame.ping_interval_ms))
