@@ -8,6 +8,7 @@ pub use keys::{KeysArgs, KeysCommand};
 pub use serve::ServeArgs;
 
 use std::net::ToSocketAddrs;
+use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use conveyor_core::validate_queue_name;
@@ -132,6 +133,18 @@ pub struct WorkArgs {
     /// crashed worker's jobs are retried. Heartbeats renew it every third.
     #[arg(long, env = "CONVEYOR_LEASE_SECS", default_value_t = 10)]
     pub lease_secs: u64,
+
+    /// JSON file with the HTTPS endpoints this worker delivers jobs to, one per kind.
+    #[arg(long, env = "CONVEYOR_ENDPOINTS_FILE")]
+    pub endpoints_file: Option<PathBuf>,
+
+    /// Development only: allow endpoints on plain HTTP and private addresses.
+    #[arg(
+        long,
+        env = "CONVEYOR_DEV_INSECURE_ENDPOINTS",
+        requires = "endpoints_file"
+    )]
+    pub dev_insecure_endpoints: bool,
 
     /// Defaults to the pod name (`HOSTNAME`) plus the process id.
     #[arg(long, env = "CONVEYOR_WORKER_ID")]

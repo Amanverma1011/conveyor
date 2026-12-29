@@ -1,0 +1,30 @@
+[package]
+name = "conveyor-delivery"
+description = "Runs jobs by sending them, signed, to configured HTTPS endpoints."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+conveyor-core.workspace = true
+conveyor-runtime.workspace = true
+garde.workspace = true
+hmac.workspace = true
+httpdate = "1"
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots.workspace = true
+
+[lints]
+workspace = true

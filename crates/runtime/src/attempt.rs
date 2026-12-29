@@ -95,7 +95,8 @@ async fn record_outcome<S: JobStore>(
                 error.kind,
                 retry,
                 rand::random(),
-            );
+            )
+            .at_least(error.retry_after);
             let label = match decision {
                 FailureOutcome::RetryAfter(_) => "retried",
                 FailureOutcome::Dead => "dead",

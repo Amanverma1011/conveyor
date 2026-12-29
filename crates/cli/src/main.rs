@@ -17,10 +17,11 @@ mod telemetry;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use clap::Parser;
+use conveyor_delivery::{Deliveries, Endpoints, Reach};
 use conveyor_postgres::{PgJobStore, PoolConfig};
-use conveyor_runtime::{Worker, WorkerConfig};
+use conveyor_runtime::{Handlers, Worker, WorkerConfig};
 
 use crate::config::{Cli, Command, WorkArgs};
 
@@ -58,6 +59,32 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// The demo handlers, and one per configured HTTPS endpoint.
+fn handlers(args: &WorkArgs) -> anyhow::Result<Handlers> {
+    let demo = demo::handlers();
+    let Some(path) = &args.endpoints_file else {
+        return Ok(demo);
+    };
+    let reach = if args.dev_insecure_endpoints {
+        tracing::warn!("--dev-insecure-endpoints: deliveries may go to private addresses");
+        Reach::AnywhereInsecure
+    } else {
+        Reach::Public
+    };
+    let json = std::fs::read_to_string(path)
+        .with_context(|| format!("reading the endpoints file {}", path.display()))?;
+    let endpoints = Endpoints::from_json(&json, reach)
+        .with_context(|| format!("in the endpoints file {}", path.display()))?;
+    for kind in endpoints.kinds() {
+        ensure!(
+            demo.kinds().all(|taken| taken != kind),
+            "the endpoint for `{kind}` would replace a built-in handler"
+        );
+        tracing::info!(kind, "delivering over HTTPS");
+    }
+    Ok(Deliveries::new(endpoints)?.register(demo))
+}
+
 async fn work(pool: sqlx::PgPool, args: WorkArgs) -> anyhow::Result<()> {
     let metrics = telemetry::install_metrics()?;
     let shutdown = shutdown::token().context("installing signal handlers")?;
@@ -71,8 +98,8 @@ async fn work(pool: sqlx::PgPool, args: WorkArgs) -> anyhow::Result<()> {
         shutdown_grace: Duration::from_secs(args.shutdown_grace_secs),
         ..WorkerConfig::new(&args.queue, args.worker_id()?)
     };
-    let worker =
-        Worker::new(store, demo::handlers(), config).context("invalid worker configuration")?;
+    let handlers = handlers(&args)?;
+    let worker = Worker::new(store, handlers, config).context("invalid worker configuration")?;
     let listener =
         conveyor_postgres::spawn_wakeup_listener(pool, args.queue.clone(), worker.wake_handle());
     let ops = tokio::spawn(telemetry::serve_ops(

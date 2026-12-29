@@ -3,6 +3,7 @@ use std::fmt::Display;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use conveyor_core::{FailureKind, Job};
 use serde::de::DeserializeOwned;
@@ -12,6 +13,8 @@ use serde::de::DeserializeOwned;
 pub struct JobError {
     pub kind: FailureKind,
     pub message: String,
+    /// Shortest wait before the retry, when the failure said so.
+    pub retry_after: Option<Duration>,
 }
 
 impl JobError {
@@ -19,13 +22,22 @@ impl JobError {
         Self {
             kind: FailureKind::Retryable,
             message: message.to_string(),
+            retry_after: None,
         }
+    }
+
+    /// Waits at least `wait` before the next attempt, or longer if the backoff says so.
+    #[must_use]
+    pub fn retry_after(mut self, wait: Duration) -> Self {
+        self.retry_after = Some(wait);
+        self
     }
 
     pub fn permanent(message: impl Display) -> Self {
         Self {
             kind: FailureKind::Permanent,
             message: message.to_string(),
+            retry_after: None,
         }
     }
 }
