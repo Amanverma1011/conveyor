@@ -36,11 +36,16 @@ people's data.
 
 **API**
 
-- Bearer-token auth on every `/v1` route, WebSocket workers included, compared in
-  constant time. Without `CONVEYOR_API_TOKEN` the API accepts everyone and logs a
-  warning: that is for local development only.
-- `/healthz` and `/readyz` need no token, for the kubelet.
-- `/metrics` needs no token either, so it has its own port (`--metrics-bind`, 9090 by
+- Authentication on every `/v1` route, WebSocket workers included. API keys have a role
+  (`producer`, `worker`, `admin`), can be limited to queues, and can be revoked. Only the
+  SHA-256 of a key's 256 random bits is stored. The root token is compared in constant
+  time.
+- `serve` refuses to start if no root token and no admin key exists. Only `--dev-no-auth`
+  turns authentication off.
+- Requests are rate limited per key, on each API replica. Requests without a valid key are
+  not: limit those by address in front of the API.
+- `/healthz` and `/readyz` need no key, for the kubelet.
+- `/metrics` needs no key either, so it has its own port (`--metrics-bind`, 9090 by
   default), which the Kubernetes Service does not expose. Outside Kubernetes, bind it to
   an address that only Prometheus can reach.
 - The API speaks plain HTTP. Terminate TLS in front of it.

@@ -311,8 +311,8 @@ sequenceDiagram
     P-->>S: jobs with lease tokens (kept here)
     S-->>W: job {job_id, attempt, kind, payload}
     loop every second
-        S-->>W: ping {t}
-        W->>S: pong {t}
+        W->>S: ping {t}
+        S-->>W: pong {t}
     end
     loop every lease/3
         S->>P: heartbeat (token)
@@ -326,9 +326,21 @@ A session is a task on the API pod that owns the socket. It claims only the kind
 the worker announced and never more than its free credits, keeps each job's lease
 token and renews it, and writes the worker's acks through that token. An ack for
 an attempt the session no longer holds (timed out, or reassigned after a lost
-lease) is dropped. Silence over 2.5 s, a second connection with the same worker
+lease) is dropped. An idle session waits for a notification that jobs are ready in its
+queue, with a poll every second as the safety net. Silence over 2.5 s, a second connection with the same worker
 id, or a full outbound buffer ends the session. Details and close codes are in
 [USAGE](USAGE.md#workers-in-other-languages-websocket) and ADR-016.
+
+## Authentication
+
+Every `/v1` request passes three checks. `authenticate` finds the key by the hash of its
+secret and counts the request against the key's rate. The route's group (producer, worker
+or admin) checks the role. The handler checks the queue: from the path, the body, or the job
+the id points to. A replica trusts a key it has checked for five seconds, so a busy key
+does not add a query to each request; a worker session checks its key every five seconds.
+
+Keys live in the table `api_keys` (id, name, role, queues, rate_per_sec, key_hash unique,
+created_at, last_used_at, revoked_at).
 
 ## Kubernetes topology
 

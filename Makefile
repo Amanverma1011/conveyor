@@ -21,7 +21,7 @@ bench:         ## throughput and pickup-latency benchmark (needs Postgres)
 	cargo run --release -p conveyor -- --db-max-connections 40 bench
 
 run-api:
-	cargo run -p conveyor -- serve --migrate
+	cargo run -p conveyor -- serve --migrate --api-token dev-token
 
 run-worker:
 	cargo run -p conveyor -- work --queue default

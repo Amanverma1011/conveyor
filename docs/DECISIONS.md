@@ -286,10 +286,11 @@ renews them, and sends each job with its id and attempt. The worker acks by id
 and attempt; the server writes through the token it holds, so the fencing rule is
 the same as for in-process workers and a stale ack is rejected.
 
-- Liveness is application-level: a `ping` every second answered by `pong`, a sweep
-  every 500 ms, close 4000 after 2.5 s of silence. WebSocket control pings are not
-  enough because browsers and some client libraries hide them. All timings are in
-  `WorkerSocketConfig`; tight values turn packet loss into reruns.
+- Liveness is application-level: the worker sends a `ping` every second and the server
+  answers with `pong`, a sweep every 500 ms, close 4000 after 2.5 s of silence. WebSocket control pings are not
+  enough because browsers and some client libraries hide them. The worker pings, not the
+  server, because the worker also has to notice a dead connection. All timings are
+  settings; tight values turn packet loss into reruns.
 - Flow control: at most `credits` unacked jobs per worker. Frames go through a
   bounded queue; a worker that stops reading is closed with 4004 instead of
   growing server memory.
@@ -438,3 +439,29 @@ between others, and checking them one by one took 270 ms with 200,000 of them. T
 maintenance loop therefore parks them: a parked job is not in the claim indexes, and the
 claim is back to 0.7 ms. Parking is only about speed. Until it is done, and for jobs that
 arrive later, the check in the claim holds the pause.
+
+---
+
+## ADR-026: API keys with a role, stored as a hash
+
+One shared token meant that every producer could cancel jobs, read other queues and
+connect as a worker, and that replacing it stopped everyone at once. Producers may also
+reach the API over the public internet, where a leaked secret must do little and be easy to
+turn off.
+
+- **Three roles, not a permission list.** They match the three kinds of client. Queues can
+  be limited per key. A finer list would have to be understood by whoever creates a key.
+- **A fast hash.** Slow password hashes protect secrets that can be guessed. A key is 256
+  random bits, so SHA-256 is enough and costs nothing per request.
+- **Checked, then trusted for five seconds.** Without a cache every request adds a query.
+  The price is that a revoked key works a moment longer. A worker's connection outlives any
+  request, so its session asks again every five seconds and closes with 4005.
+- **Rate limits in memory, per replica.** They protect the API from one client, and a
+  shared counter would cost a write per request. With several replicas a key gets its rate
+  on each.
+- **A job in a foreign queue is `404`.** `403` would confirm that the id exists.
+- **No accidental open API.** Without a root token or an admin key `serve` stops with an
+  explanation. `--dev-no-auth` has to be asked for.
+
+The root token stays. It creates the first keys and lets existing installations upgrade
+without a change.

@@ -32,12 +32,20 @@ Nothing has been released yet: there is no version tag, and the workspace versio
   pause all jobs of a group.
 - Pausing a queue, a kind or a group while workers run, and `conveyor_queue_paused`.
 - Limits per kind over all workers: rate with burst, and jobs running at once.
+- API keys with a role (`producer`, `worker`, `admin`), optional queue limits and a request
+  rate: `conveyor keys` and `/v1/keys`. `CONVEYOR_API_TOKEN` is now the root token.
+- `--socket-*` settings for the timings of worker connections.
 - Alert rules and dashboard queries in `deploy/monitoring`.
 - `cargo docker-build` and `cargo docker-push`, an `.env.example`, and a dependency
   layer in the image build.
 
 ### Changed
 
+- **Breaking:** `serve` does not start without a root token or an admin key. For local
+  development, `--dev-no-auth` turns authentication off.
+- **Breaking:** on the worker WebSocket the worker sends `ping` and the server answers with
+  `pong`.
+- A job reaches an idle WebSocket worker as soon as it is enqueued, not at the next poll.
 - **Breaking:** an idempotency key reused for a different request returns `409` instead
   of the first job.
 - **Breaking:** `/metrics` is served only on `--metrics-bind` (default `0.0.0.0:9090`),

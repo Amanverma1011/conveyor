@@ -42,7 +42,7 @@ cargo deny check                       # cargo install cargo-deny
 ## Run
 
 ```bash
-cargo run -p conveyor -- serve --migrate        # API on :8080 (no token set = no auth, dev only)
+cargo run -p conveyor -- serve --migrate --api-token dev-token   # API on :8080
 cargo run -p conveyor -- work --queue default --metrics-bind 127.0.0.1:9091   # 9090 is taken by the API's metrics
 ```
 
@@ -50,7 +50,8 @@ Enqueue something (the demo handlers are `demo.noop`, `demo.sleep`, `demo.flaky`
 `demo.fail`):
 
 ```bash
-curl -X POST localhost:8080/v1/jobs -H 'content-type: application/json' \
+curl -X POST localhost:8080/v1/jobs \
+  -H 'authorization: Bearer dev-token' -H 'content-type: application/json' \
   -d '{"queue":"default","kind":"demo.flaky","payload":{"fail_rate":0.7,"ms":50},"max_attempts":4}'
 ```
 

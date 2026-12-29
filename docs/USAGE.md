@@ -2,8 +2,8 @@
 
 ## HTTP API
 
-All `/v1` routes need `Authorization: Bearer <CONVEYOR_API_TOKEN>` when a token is
-configured. Errors always look like:
+All `/v1` routes need `Authorization: Bearer <secret>`: an [API key](#api-keys), or the
+root token set with `CONVEYOR_API_TOKEN`. Errors always look like:
 
 ```json
 { "error": { "code": "invalid_request", "message": "priority must be in -100..=100" } }
@@ -12,10 +12,47 @@ configured. Errors always look like:
 | Code | Status | Meaning |
 |---|---|---|
 | `invalid_request` | 400 | Validation failed, unknown field, bad JSON |
-| `unauthorized` | 401 | Missing or wrong token |
+| `unauthorized` | 401 | Missing, wrong or revoked secret |
+| `forbidden` | 403 | The key's role or queues do not allow this |
 | `not_found` | 404 | No such job or schedule |
 | `conflict` | 409 | Idempotency key already used for a different request, or transition not allowed (cancel a finished job, retry a job that is not dead) |
+| `rate_limited` | 429 | The key sent too many requests; wait for `Retry-After` seconds |
 | `unavailable` | 503 | Database unreachable; retry with backoff |
+
+### API keys
+
+A key has one role:
+
+| Role | May |
+|---|---|
+| `producer` | Enqueue (`POST /v1/jobs` and `/v1/jobs/batch`) and read one job and its attempts |
+| `worker` | Connect at `/v1/workers/connect` |
+| `admin` | Everything |
+
+Each key can be limited to some queues. In another queue, a request that names the queue
+gets `403`, and a job id gets `404`. Only a key without queue limits can manage keys, or
+list jobs without naming a queue.
+
+Create the first key with the root token, or from a shell that reaches the database:
+
+```bash
+conveyor keys create --name shop --role producer --queues emails,receipts
+conveyor keys list
+conveyor keys revoke <id>
+```
+
+| Route | Description |
+|---|---|
+| `POST /v1/keys` | `{"name","role","queues","rate_per_sec"}`; `queues` (up to 100, default all) and `rate_per_sec` are optional. The reply holds `secret` |
+| `GET /v1/keys` | Every key, revoked ones included, with `last_used_at` (accurate to about a minute) |
+| `DELETE /v1/keys/{id}` | Revoke for good |
+
+The secret is shown once: only its hash is stored. A revoked key stops working within five
+seconds for requests, and its connected workers are closed within about five seconds.
+
+`rate_per_sec` limits the requests of one key on each API replica, with one second's worth
+as burst; the default is `--key-rate-per-sec`. A worker connection counts as one request.
+The root token has no limit, so keep it for setting things up.
 
 ### Enqueue: `POST /v1/jobs`
 
@@ -146,7 +183,7 @@ Rules for handlers:
 
 ## Workers in other languages (WebSocket)
 
-Connect to `GET /v1/workers/connect` with the same bearer token as the API. All
+Connect to `GET /v1/workers/connect` with a `worker` key. All
 frames are JSON text with a `type`. The server keeps the lease tokens; you refer to
 a job by `job_id` and `attempt`.
 
@@ -157,13 +194,14 @@ a job by `job_id` and `attempt`.
 | ← | `{"type":"job","job_id","attempt","max_attempts","kind","payload","timeout_secs"}` | Only kinds you listed |
 | → | `{"type":"ack","job_id","attempt","outcome":"ok"\|"retryable"\|"permanent","message"}` | Frees one credit |
 | ← | `{"type":"cancel","job_id","attempt"}` | The server gave this attempt up (cancelled by an operator, lease lost or not renewed in time, or timed out): stop the work, an ack is ignored |
-| ← | `{"type":"ping","t"}` | Every second |
-| → | `{"type":"pong","t"}` | Echo `t`; silence over 2.5 s closes the socket |
+| → | `{"type":"ping","t"}` | Every `ping_interval_ms` (1 s). `t` is your own clock. Silence over `silence_timeout_ms` (2.5 s) closes the socket |
+| ← | `{"type":"pong","t"}` | Your `t`, to measure the round trip |
 | ← | `{"type":"drain"}` | Server shutting down: finish and ack what you hold |
 
 Close codes: 4000 heartbeat timeout, 4001 replaced by a newer connection with the
 same `worker_id`, 4002 no `hello` in time, 4003 second `hello`, 4004 not reading
-fast enough, 1008 invalid frame, 1001 server going away. On any disconnect the jobs
+fast enough, 4005 API key revoked, 1008 invalid frame or a queue the key may not use, 1001
+server going away. On any disconnect the jobs
 you held are retried. Reconnect with backoff. An ack for an attempt you no longer
 hold (timed out, or reassigned) is ignored. A sample TypeScript worker is in
 [`examples/ts-worker`](../examples/ts-worker).
@@ -200,6 +238,7 @@ COMMIT;
 |---|---|
 | `conveyor migrate` | Apply pending migrations and exit |
 | `conveyor serve` | HTTP API, WebSocket workers and the maintenance loop (reaper, cron, purge, gauges) |
+| `conveyor keys` | Create, list and revoke [API keys](#api-keys) |
 | `conveyor work` | Run a worker with the built-in demo handlers |
 | `conveyor bench` | Measure throughput and pickup latency; fails on any duplicate execution. `conveyor bench --help` lists its flags |
 
@@ -212,7 +251,14 @@ COMMIT;
 | `--log-format` | `CONVEYOR_LOG_FORMAT` | text (`json` in k8s) | all |
 | | `RUST_LOG` | `info,sqlx=warn` | all |
 | `--bind` | `CONVEYOR_BIND` | `0.0.0.0:8080` | serve |
-| `--api-token` | `CONVEYOR_API_TOKEN` | unset = no auth | serve |
+| `--api-token` | `CONVEYOR_API_TOKEN` | none | serve; root token. Without it, `serve` needs an admin key in the database to start |
+| `--dev-no-auth` | `CONVEYOR_DEV_NO_AUTH` | false | serve; no authentication at all, for local development only |
+| `--key-rate-per-sec` | `CONVEYOR_KEY_RATE_PER_SEC` | 200 | serve; requests per second of a key without its own rate |
+| `--socket-handshake-ms` | `CONVEYOR_SOCKET_HANDSHAKE_MS` | 2000 | serve; time for a worker's `hello` |
+| `--socket-ping-ms` | `CONVEYOR_SOCKET_PING_MS` | 1000 | serve; how often workers send `ping` |
+| `--socket-silence-ms` | `CONVEYOR_SOCKET_SILENCE_MS` | 2500 | serve; silence that closes a worker's connection |
+| `--socket-sweep-ms` | `CONVEYOR_SOCKET_SWEEP_MS` | 500 | serve; how often silence and job timeouts are checked |
+| `--socket-lease-secs` | `CONVEYOR_SOCKET_LEASE_SECS` | 10 | serve; lease of a job a socket worker holds |
 | `--observe-queues` | `CONVEYOR_OBSERVE_QUEUES` | `default` | serve |
 | `--retention-hours` | `CONVEYOR_RETENTION_HOURS` | 168 | serve; succeeded and cancelled jobs |
 | `--dead-retention-hours` | `CONVEYOR_DEAD_RETENTION_HOURS` | 720 | serve; dead jobs, 0 keeps them forever |

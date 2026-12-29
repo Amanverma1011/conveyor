@@ -137,6 +137,13 @@ They fail without the lock. With the row lock taken out of the claim, 22 jobs ra
 limit of 7 and 116 started where 91 were allowed. The claims start behind a barrier, each
 from a store of its own, like separate processes.
 
+### 16. How are API clients authenticated?
+With keys that have a role and, if wanted, a list of queues. The database holds only a hash,
+so a stolen backup opens nothing. Each replica caches a key for five seconds, which keeps
+the check off the hot path and bounds how long a revoked key still works; an open worker
+connection is checked again every five seconds. *Proof:* `tests/access.rs` calls every
+route with every role (ADR-026).
+
 ## Code-quality talking points
 
 - **Hexagonal layout.** The `JobStore` trait lives in `core`; the runtime and API are
