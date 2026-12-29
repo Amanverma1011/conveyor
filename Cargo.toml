@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/postgres", "crates/runtime", "crates/api", "crates/cli", "crates/e2e", "xtask"]
+members = ["crates/protocol", "crates/core", "crates/postgres", "crates/runtime", "crates/delivery", "crates/api", "crates/client", "crates/cli", "crates/e2e", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,6 +9,9 @@ license = "MIT"
 rust-version = "1.94"
 
 [workspace.dependencies]
+conveyor-protocol = { path = "crates/protocol" }
+conveyor-client = { path = "crates/client" }
+conveyor-delivery = { path = "crates/delivery" }
 conveyor-core = { path = "crates/core" }
 conveyor-postgres = { path = "crates/postgres" }
 conveyor-runtime = { path = "crates/runtime" }
@@ -23,21 +26,28 @@ metrics = "0.24"
 mimalloc = "3"
 metrics-exporter-prometheus = { version = "0.17", default-features = false }
 rand = "0.9"
+# one TLS stack everywhere: rustls with aws-lc-rs and the bundled root certificates
+reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "uuid", "time", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "macros", "migrate", "uuid", "time", "json"] }
 thiserror = "2"
-sha2 = "0.10"
+hmac = "0.13"
+sha2 = "0.11"
 # bundled timezone data only: results must not depend on the host's files
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing", "serde"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "limit", "timeout", "request-id", "util"] }
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+webpki-roots = "1"
+url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
 [workspace.lints.rust]
