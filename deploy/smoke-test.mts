@@ -161,11 +161,19 @@ async function losesNothingInARollout(): Promise<void> {
         await sleep(1_500)
     })
     const working = worker.run(stop.signal)
-    const rollout = spawn('sh', ['-c', `kubectl -n ${namespace} rollout restart deploy/conveyor-api && kubectl -n ${namespace} rollout status deploy/conveyor-api --timeout=300s`], { stdio: 'inherit' })
+    const rolloutRestart = spawn('kubectl', ['-n', namespace ?? '', 'rollout', 'restart', 'deploy/conveyor-api'], { stdio: 'inherit' })
     let rolling = true
-    const rolled = new Promise<number | null>((resolve) => rollout.on('exit', (code) => {
-        rolling = false
-        resolve(code)
+    const rolled = new Promise<number | null>((resolve) => rolloutRestart.on('exit', (restartCode) => {
+        if (restartCode != 0) {
+            rolling = false
+            resolve(restartCode)
+            return
+        }
+        const rolloutStatus = spawn('kubectl', ['-n', namespace ?? '', 'rollout', 'status', 'deploy/conveyor-api', '--timeout=300s'], { stdio: 'inherit' })
+        rolloutStatus.on('exit', (statusCode) => {
+            rolling = false
+            resolve(statusCode)
+        })
     }))
     const ids: string[] = []
     // go on for a while after the new pods are ready: the old ones are still draining
