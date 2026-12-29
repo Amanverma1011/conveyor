@@ -1,0 +1,7 @@
+{
+  "comment": "printf '1700000000.{\"a\":1}' | openssl dgst -sha256 -hmac secret",
+  "secret": "secret",
+  "timestamp": 1700000000,
+  "body": "{\"a\":1}",
+  "signature": "v1=49f24e537407743fa4a0242bb63b94b9a47ee99cbbe071ccd8a22550ae411686"
+}

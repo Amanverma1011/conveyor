@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::rows::{JobRow, into_jobs, job_columns};
 use crate::store::{db, notify, secs};
 
-// The states are literals: with a parameter, a generic plan cannot tell that the partial
+// the states are literals: with a parameter, a generic plan cannot tell that the partial
 // index on finished jobs applies.
 macro_rules! purge_sql {
     ($states:literal) => {
@@ -78,6 +78,9 @@ pub(crate) async fn list(pool: &PgPool, filter: ListFilter) -> Result<Vec<Job>> 
         (Some(group), Some(_)) => validate_group_key(group)?,
         (None, _) => {}
     }
+    if filter.kind.is_some() && filter.queue.is_none() {
+        return Err(CoreError::validation("kind needs queue"));
+    }
     let mut query = QueryBuilder::<Postgres>::new("--sql list jobs\n");
     if filter.group_key.is_some() && filter.state.is_none() {
         // the group index is ordered within each state: read one page per state and
@@ -115,6 +118,9 @@ fn push_page(query: &mut QueryBuilder<Postgres>, filter: &ListFilter) {
     if let Some(group) = &filter.group_key {
         query.push(" and j.group_key = ").push_bind(group.clone());
     }
+    if let Some(kind) = &filter.kind {
+        query.push(" and j.kind = ").push_bind(kind.clone());
+    }
     match filter.state {
         Some(state) => {
             query.push(" and j.state = ").push_bind(state.as_str());
@@ -142,12 +148,12 @@ pub(crate) async fn cancel(pool: &PgPool, id: Uuid) -> Result<Job> {
         r"
         --sql cancel
         update jobs
-           set state = case when state = 'available' then 'cancelled' else state end,
-               finished_at = case when state = 'available' then now() end,
+           set state = case when state = 'running' then state else 'cancelled' end,
+               finished_at = case when state <> 'running' then now() end,
                cancel_requested_at = case
                    when state = 'running' then coalesce(cancel_requested_at, now())
                end
-         where id = $1 and state in ('available', 'running')
+         where id = $1 and state in ('available', 'running', 'dead')
         returning ",
         job_columns!(),
         r"

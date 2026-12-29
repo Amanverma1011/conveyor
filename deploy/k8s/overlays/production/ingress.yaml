@@ -1,0 +1,36 @@
+# For the ingress-nginx controller. That project was retired in March 2026 and gets no
+# security fixes any more. Use it only where it already runs, or with a controller that
+# reads the same annotations; for a new cluster prefer gateway.yaml.
+#
+# Metrics are on another port that the Service does not have, so they cannot be reached
+# from here.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: conveyor-api
+  annotations:
+    # nginx closes a connection that is silent for longer, 60 s by default. Workers send a
+    # ping every second and open dashboard pages one every 20 s
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # a batch may be 8 MiB; the default is 1 MiB
+    nginx.ingress.kubernetes.io/proxy-body-size: 8m
+    # requests per second from one address, valid key or not
+    nginx.ingress.kubernetes.io/limit-rps: "100"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [queue.example.com] # change
+      secretName: conveyor-tls
+  rules:
+    - host: queue.example.com # change
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend: &api
+              service: { name: conveyor-api, port: { name: http } }
+          # the dashboard; remove it to keep it inside the cluster
+          - path: /ui
+            pathType: Prefix
+            backend: *api

@@ -1,0 +1,38 @@
+{% if let Some(text) = hint %}<p class="empty">{{ text }}</p>
+{% else if rows.is_empty() %}<p class="empty">No jobs match.</p>
+{% else %}
+{% if pick %}
+<form method="post" action="/ui/dead/confirm">
+<input type="hidden" name="queue" value="{{ query.queue }}">
+<input type="hidden" name="kind" value="{{ query.kind }}">
+<input type="hidden" name="group" value="{{ query.group }}">
+<div class="row bulk">
+  <label class="check"><input type="checkbox" name="all" value="yes" id="all"> All dead jobs that match, not only the ticked ones</label>
+  <button name="action" value="retry" id="bulk-retry">Retry…</button>
+  <button name="action" value="cancel" id="bulk-cancel" class="danger">Cancel…</button>
+</div>
+{% endif %}
+<table class="cards jobs">
+  <thead><tr>
+    {% if pick %}<th scope="col"><span class="unseen">Pick</span></th>{% endif %}
+    <th scope="col">Job</th><th scope="col">State</th><th scope="col">Queue</th><th scope="col">Group</th>
+    <th scope="col" class="num">Attempts</th><th scope="col">Created (UTC)</th>
+  </tr></thead>
+  <tbody>
+  {% for row in rows %}
+  <tr>
+    {% if pick %}<td class="pick"><input type="checkbox" name="id" value="{{ row.id }}" id="pick-{{ row.id }}" aria-label="Pick {{ row.kind }} {{ row.id }}"></td>{% endif %}
+    <th scope="row"><a href="/ui/jobs/{{ row.id }}">{{ row.kind }}</a> <small>{{ row.id }}</small>
+      {% if let Some(error) = row.error %}<p class="why">{{ error }}</p>{% endif %}</th>
+    <td data-label="State"><span class="state {{ row.state }}">{{ row.state }}</span></td>
+    <td data-label="Queue">{{ row.queue }}</td>
+    <td data-label="Group">{% if let Some(group) = row.group %}{{ group }}{% else %}–{% endif %}</td>
+    <td class="num" data-label="Attempts">{{ row.attempts }}</td>
+    <td data-label="Created (UTC)">{{ row.created }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if pick %}</form>{% endif %}
+{% if let Some(before) = next %}<p><a href="/ui/jobs?queue={{ query.queue|urlencode_strict }}&amp;state={{ query.state|urlencode_strict }}&amp;kind={{ query.kind|urlencode_strict }}&amp;group={{ query.group|urlencode_strict }}&amp;before={{ before|urlencode_strict }}">Older jobs</a></p>{% endif %}
+{% endif %}

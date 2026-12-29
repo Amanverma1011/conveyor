@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use crate::error::{CoreError, Result};
 use crate::fingerprint;
 use crate::group::validate_group_key;
-use crate::job::limits;
+use conveyor_protocol::limits;
 
 /// A request to enqueue a job. Build it with [`NewJob::new`] and the setters, then
 /// call [`NewJob::validate`] (stores call it for you).

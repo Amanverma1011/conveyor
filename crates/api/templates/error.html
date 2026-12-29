@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ status.as_u16() }}{% endblock %}
+{% block body %}
+<main class="narrow">
+  <h1>{% if status.as_u16() == 404 %}Nothing here{% else %}That did not work{% endif %}</h1>
+  <p>{{ message }}</p>
+  <p><a href="/ui">Back to the queues</a></p>
+</main>
+{% endblock %}

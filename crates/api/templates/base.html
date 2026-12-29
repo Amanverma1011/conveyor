@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{% block title %}{% endblock %} · conveyor</title>
+<link rel="stylesheet" href="/ui/app.css">
+{% block scripts %}{% endblock %}
+</head>
+<body>
+<div class="belt" aria-hidden="true"></div>
+{% block body %}{% endblock %}
+</body>
+</html>

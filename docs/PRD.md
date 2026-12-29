@@ -36,7 +36,7 @@ back, a receipt goes out for an order that does not exist.
 5. Jobs of crashed or stuck workers are retried after their lease expires.
 6. Cancel a waiting or running job; requeue a dead job.
 7. Recurring jobs from cron expressions in a chosen timezone, firing once per tick
-   across all replicas.
+   across all replicas, with an optional random delay.
 8. Queue stats: ready, scheduled, running, succeeded, dead, cancelled, lag.
 9. Succeeded and cancelled jobs are purged after a retention period. Dead jobs are
    kept 30 days by default, or until an operator acts if that retention is set to 0.
@@ -49,6 +49,12 @@ back, a receipt goes out for an order that does not exist.
     retried and paused as one.
 14. An operator can pause a queue, a kind or a group, and limit a kind's rate and
     concurrency over all workers, without a restart.
+15. Clients use API keys with a role, optionally limited to queues and to a request rate,
+    that can be revoked at any time.
+16. SDKs for Rust and TypeScript that retry, reconnect and drain in the same way.
+17. Jobs can be delivered over HTTPS to code that cannot keep a connection open.
+18. A dashboard shows queues, jobs, attempts, workers and schedules live, and lets an operator
+    retry, cancel, pause, resume and run them.
 
 ## Non-functional requirements
 
@@ -58,8 +64,8 @@ back, a receipt goes out for an order that does not exist.
 | Throughput on a single Postgres | > 5,000 jobs/s | 10,400–11,500 jobs/s (4 workers, laptop); not measured again since: ADR-020 and ADR-023 each cost about 15% |
 | Duplicate execution without a crash | 0 | 0 across all benchmark and test runs |
 | Lost jobs on worker crash or deploy | 0 | covered by fencing, reaper and drain tests |
-| API and workers | stateless, horizontally scalable | yes; KEDA and HPA |
-| Security | auth on the API, no secret in responses or logs, non-root containers | bearer token, lease token never serialized, distroless non-root |
+| API and workers | stateless, horizontally scalable | yes; HPA, or KEDA on queue depth for workers |
+| Security | auth on the API, no secret in responses or logs, non-root containers | API keys with roles and queue limits, stored as hashes; lease token never serialized, distroless non-root |
 
 ## Non-goals
 

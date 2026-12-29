@@ -2,7 +2,7 @@
 
 ## Ground rules
 
-- Keep the layering: `core` has no IO and no async runtime; `runtime` and `api` depend
+- Keep the layering: `protocol` and `core` have no IO and no async runtime; `runtime` and `api` depend
   only on `core` (never on `sqlx`); SQL lives only in `crates/postgres`.
 - Every worker write (`heartbeat`, `complete`, `fail`, `finish_cancelled`) must stay
   conditional on `lease_token` and `state = 'running'`. Removing that condition breaks
@@ -19,6 +19,7 @@
   value a partial index depends on as a literal, not a parameter.
 - A new way to end an attempt records it with `record_attempt!`. A query over waiting jobs
   that claims use needs `not parked`.
+- Never use `|safe` on job data in a template. New dashboard pages must fit 320 pixels.
 - `unsafe` is forbidden and `clippy::pedantic` warnings are errors. An `allow` needs a
   one-line reason.
 
@@ -26,15 +27,18 @@
 
 | Path | What |
 |---|---|
+| `crates/protocol` | Message types and limits shared by the server and the Rust client |
+| `crates/client`, `sdk/typescript` | The SDKs. They behave the same: a change to one goes into the other and into `crates/e2e/tests/conformance.rs` |
+| `crates/delivery` | Jobs sent to HTTPS endpoints |
 | `crates/core` | Domain model, validation, retry policy, cron, the `JobStore` trait |
 | `crates/postgres` | All SQL, and the migrations |
 | `crates/runtime` | Worker loop, one attempt's logic, maintenance loop |
-| `crates/api` | Routes, DTOs, WebSocket worker sessions (`src/ws`) |
+| `crates/api` | Routes, DTOs, WebSocket worker sessions (`src/ws`), the dashboard (`src/ui`, `templates`, `assets`) |
 | `crates/cli` | The `conveyor` binary: settings, wiring, benchmark |
 | `crates/e2e` | Integration tests against a real Postgres; helpers in `src` |
 | `xtask` | `cargo docker-build` and `cargo docker-push` |
-| `examples/ts-worker` | Sample worker for the WebSocket protocol |
-| `deploy` | Kubernetes manifests, alert rules |
+| `examples` | Samples built on the TypeScript SDK. The Rust ones are in `crates/client/examples` |
+| `deploy` | Kubernetes manifests, smoke test for a deployment, alert rules |
 | `docs/DECISIONS.md` | Why things are the way they are. Read the ADR before changing its subject |
 
 ## Before you say you're done
@@ -42,7 +46,8 @@
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-TEST_DATABASE_URL=... cargo test --workspace
+(cd sdk/typescript && npm ci && npm run typecheck && npm test)
+TEST_DATABASE_URL=... CONVEYOR_REQUIRE_TS=1 cargo test --workspace
 cargo deny check
 ```
 

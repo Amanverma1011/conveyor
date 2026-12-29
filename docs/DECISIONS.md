@@ -135,8 +135,7 @@ For real jobs that take milliseconds to seconds, workers are the bottleneck long
 before Postgres, so adding workers scales nearly linearly. For no-op-sized jobs at
 higher rates, the next steps in order of effort are:
 
-1. **Batch completions.** Collect finished leases for about 5 ms and complete them in
-   one `UPDATE … FROM unnest(ids, tokens)`. Cuts commits per job from ~1 to ~1/batch.
+1. **Batch completions.** Done, see ADR-029.
 2. **`SET LOCAL synchronous_commit = off`** for completion statements only. Losing the
    last few milliseconds of completions on a Postgres crash means those jobs run
    again, which at-least-once already allows. Enqueue stays synchronous.
@@ -162,6 +161,9 @@ brief lulls do not cause thrashing.
 
 The API is request/response and CPU-bound on JSON and TLS, so CPU is the right signal
 there.
+
+*Changed by ADR-031: KEDA is now an optional component, and its query counts with
+`ready_jobs()`, which leaves out paused jobs.*
 
 ---
 
@@ -286,10 +288,11 @@ renews them, and sends each job with its id and attempt. The worker acks by id
 and attempt; the server writes through the token it holds, so the fencing rule is
 the same as for in-process workers and a stale ack is rejected.
 
-- Liveness is application-level: a `ping` every second answered by `pong`, a sweep
-  every 500 ms, close 4000 after 2.5 s of silence. WebSocket control pings are not
-  enough because browsers and some client libraries hide them. All timings are in
-  `WorkerSocketConfig`; tight values turn packet loss into reruns.
+- Liveness is application-level: the worker sends a `ping` every second and the server
+  answers with `pong`, a sweep every 500 ms, close 4000 after 2.5 s of silence. WebSocket control pings are not
+  enough because browsers and some client libraries hide them. The worker pings, not the
+  server, because the worker also has to notice a dead connection. All timings are
+  settings; tight values turn packet loss into reruns.
 - Flow control: at most `credits` unacked jobs per worker. Frames go through a
   bounded queue; a worker that stops reading is closed with 4004 instead of
   growing server memory.
@@ -438,3 +441,138 @@ between others, and checking them one by one took 270 ms with 200,000 of them. T
 maintenance loop therefore parks them: a parked job is not in the claim indexes, and the
 claim is back to 0.7 ms. Parking is only about speed. Until it is done, and for jobs that
 arrive later, the check in the claim holds the pause.
+
+---
+
+## ADR-026: API keys with a role, stored as a hash
+
+One shared token meant that every producer could cancel jobs, read other queues and
+connect as a worker, and that replacing it stopped everyone at once. Producers may also
+reach the API over the public internet, where a leaked secret must do little and be easy to
+turn off.
+
+- **Three roles, not a permission list.** They match the three kinds of client. Queues can
+  be limited per key. A finer list would have to be understood by whoever creates a key.
+- **A fast hash.** Slow password hashes protect secrets that can be guessed. A key is 256
+  random bits, so SHA-256 is enough and costs nothing per request.
+- **Checked, then trusted for five seconds.** Without a cache every request adds a query.
+  The price is that a revoked key works a moment longer. A worker's connection outlives any
+  request, so its session asks again every five seconds and closes with 4005.
+- **Rate limits in memory, per replica.** They protect the API from one client, and a
+  shared counter would cost a write per request. With several replicas a key gets its rate
+  on each.
+- **A job in a foreign queue is `404`.** `403` would confirm that the id exists.
+- **No accidental open API.** Without a root token or an admin key `serve` stops with an
+  explanation. `--dev-no-auth` has to be asked for.
+
+The root token stays. It creates the first keys and lets existing installations upgrade
+without a change.
+
+---
+
+## ADR-027: SDKs on top of the public protocols, held together by one test
+
+A service in another language had to write reconnects, heartbeats, retries and shutdown itself,
+and each of those is easy to get subtly wrong.
+
+- **A protocol crate.** The message types are in `conveyor-protocol`, used by the server and by
+  the Rust client. TypeScript has its own copy of the types.
+- **One test for all SDKs.** Types do not show whether two clients behave the same. Each SDK has
+  a small program, and `tests/conformance.rs` drives all of them through the same scenarios
+  against a real server: every outcome, cancel, timeout, drain, a server restart, a refused and
+  a revoked key. The TypeScript one runs on Node and on Bun.
+- **Always an idempotency key.** A client cannot tell a lost request from a lost answer. The
+  SDKs therefore add a key to every job, so that they can retry.
+- **`drain` in both directions.** A worker that stops tells the server first. Otherwise jobs
+  would arrive while it closes, and count as failed attempts.
+- **The server times jobs out.** It sends `cancel`, so a job has one clock and one outcome.
+
+The in-process worker (`conveyor-runtime`) stays for services that share the database: one hop
+less, and no API in between.
+
+---
+
+## ADR-028: Jobs delivered over HTTPS
+
+Edge functions run when a request comes in and cannot keep a WebSocket. conveyor calls them
+instead: a handler in the ordinary worker sends the job and turns the answer into an outcome.
+
+- **One endpoint per kind, configured at the worker.** A URL in the payload would let anyone who
+  can enqueue make conveyor call any host. A table with an API to edit it would put signing
+  secrets in the database in plain text, since signing needs them back. A file from the secret
+  store has neither problem. The price is a restart to change it.
+- **Private addresses are refused on the resolved address.** The connection uses the address
+  that was checked, so a name cannot change in between. Redirects and proxies would bypass the
+  check, so neither is used.
+- **HMAC with a timestamp**, over exactly the bytes that are sent. The timestamp stops replays
+  of old requests; `job_id` handles repeats within the window.
+- **`Retry-After` only lengthens the wait.** It is capped at 24 hours, so a receiver cannot
+  park a job for good.
+
+TLS for this, the Rust client and the database is one stack: rustls with aws-lc-rs.
+
+---
+
+## ADR-029: Completions share a statement, and triggers count them
+
+**Batches.** Each completion was its own commit, and commits limit throughput (ADR-007). Two
+tasks per process now write them. While one statement runs, the next completions gather and go
+out together, up to 256. A fixed wait of a few milliseconds would build larger batches, but
+make every job on a quiet system slower; this way a lone completion is written at once.
+
+- Every row is checked against its own lease token. The statement returns what it completed.
+- Rows locked by another transaction are skipped and completed one by one. Waiting for one lock
+  while holding others could deadlock with a group cancel.
+- `synchronous_commit` stays on: a caller hears "completed" only after the commit.
+- If a statement fails, none of its jobs is completed, and their leases bring them back.
+
+**Counters.** Triggers add up how attempts ended in `attempt_totals`: per statement, so a batch
+costs one update, and in eight slots per queue, so workers rarely wait for each other. Being
+triggers, they also count for workers of the previous release during a rollout. Cancelled jobs
+are counted from a partial index, because a waiting job that is cancelled has no attempt.
+
+`conveyor bench`, 20,000 jobs, 4 workers × 32, PostgreSQL 18, Linux, 2 cores, four runs of each
+in turn, no duplicates in any:
+
+| | Before | After |
+|---|---|---|
+| Drain | 5,140–5,640 jobs/s | 7,720–8,650 jobs/s |
+| Pickup p99 | 1.5–2.3 ms | 1.4–2.1 ms |
+| Bulk enqueue | 71,400–74,200 jobs/s | 61,000–62,200 jobs/s |
+
+"After" includes the cost of the counters. Enqueueing got slower because of the index for
+searching jobs by kind.
+
+---
+
+## ADR-030: The dashboard is rendered by the API
+
+- **HTML from the server, no separate app.** One binary to deploy, no second build, no package
+  tree to keep patched. Pages work without JavaScript, except for live updates.
+- **Live updates send state, not events.** Once a second the server renders the changing part of
+  the page and sends it if it is new. Following a "last seen" id or time would miss a transaction
+  that started earlier and committed later. It also needs no rendering code in the browser, so
+  job data is escaped in one place.
+- **Rates come from the counters** of ADR-029, read while someone looks. A history in the
+  database would cost writes all the time; Prometheus already keeps one.
+- **Bulk actions are bounded and confirmed.** At most 10,000 jobs per call, newest first, after a
+  page that says how many it will be.
+- **A session instead of the key in the cookie.** A stolen cookie is worth at most 12 hours, and
+  nothing on the API.
+
+---
+
+## ADR-031: The base manifests need no add-on
+
+The base used to contain a `ScaledObject`, so `kubectl apply` failed on a cluster without KEDA.
+
+- **CPU autoscaler for workers in the base, KEDA as a Kustomize component.** The CPU autoscaler
+  is the weaker signal (ADR-008), but it works anywhere. The component deletes it and adds the
+  `ScaledObject`, because two autoscalers on one Deployment work against each other.
+- **Smaller pools and maximums.** 10 connections per pod, at most 6 API pods and 10 workers.
+  Every pod at its maximum, in the middle of a rollout, needs 200 connections. Before, the
+  autoscalers could ask for more than a normal Postgres allows.
+- **Both an Ingress and a Gateway route as examples.** ingress-nginx is retired, but many
+  clusters still run it.
+- **The deployment is tested as a deployment.** `deploy/smoke-test.mts` uses only the public API
+  and `kubectl`. CI runs it on kind, with the image it just built.

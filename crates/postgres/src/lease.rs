@@ -1,4 +1,5 @@
-//! The lease protocol after the claim: heartbeat, complete, fail and reaping. Every
+//! The lease protocol after the claim: heartbeat, fail and reaping; [`crate::completions`]
+//! has the rest. Every
 //! worker write is conditional on the lease token and `state = 'running'`.
 
 use std::time::Duration;
@@ -70,32 +71,6 @@ pub(crate) async fn finish_cancelled(pool: &PgPool, lease: Lease) -> Result<()> 
             returning id, attempt, started_at
         )",
         record_attempt!("cancelled", "null")
-    ))
-    .bind(lease.job_id)
-    .bind(lease.token)
-    .execute(pool)
-    .await
-    .map_err(db)?
-    .rows_affected();
-    if updated == 1 {
-        Ok(())
-    } else {
-        Err(CoreError::LeaseLost)
-    }
-}
-
-pub(crate) async fn complete(pool: &PgPool, lease: Lease) -> Result<()> {
-    let updated = sqlx::query(concat!(
-        r"
-        --sql complete
-        with ended as (
-            update jobs
-               set state = 'succeeded', finished_at = now(),
-                   lease_token = null, lease_expires_at = null, locked_by = null
-             where id = $1 and lease_token = $2 and state = 'running'
-            returning id, attempt, started_at
-        )",
-        record_attempt!("succeeded", "null")
     ))
     .bind(lease.job_id)
     .bind(lease.token)

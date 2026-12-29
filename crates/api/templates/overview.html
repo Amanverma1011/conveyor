@@ -1,0 +1,29 @@
+{% if rows.is_empty() %}
+<p class="empty">No queues yet. A queue appears with its first job, worker or schedule.</p>
+{% else %}
+<table class="cards">
+  <thead><tr>
+    <th scope="col">Queue</th><th scope="col" class="num">Ready</th><th scope="col" class="num">Lag</th>
+    <th scope="col" class="num">Running</th><th scope="col" class="num">Later</th><th scope="col" class="num">Dead</th>
+    <th scope="col">Done, last minute</th><th scope="col" class="num">Done / s</th><th scope="col" class="num">Failed / min</th>
+    <th scope="col" class="num">Workers</th>
+  </tr></thead>
+  <tbody>
+  {% for row in rows %}
+  <tr>
+    <th scope="row"><a href="/ui/queues/{{ row.name }}">{{ row.name }}</a>{% if let Some(held) = row.held %} <span class="tag wait">{{ held }}</span>{% endif %}
+      {% if row.has_unclaimed %}<span class="tag bad">{{ row.unclaimed }} without a worker</span>{% endif %}</th>
+    <td class="num" data-label="Ready">{{ row.ready }}</td>
+    <td class="num" data-label="Lag">{{ row.lag }}</td>
+    <td class="num" data-label="Running">{{ row.running }}</td>
+    <td class="num" data-label="Later">{{ row.scheduled }}</td>
+    <td class="num" data-label="Dead">{% if row.has_dead %}<a class="alarm" href="/ui/jobs?queue={{ row.name }}&amp;state=dead">{{ row.dead }}</a>{% else %}{{ row.dead }}{% endif %}</td>
+    <td class="spark"><svg viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true"><polyline points="{{ row.chart }}"/></svg></td>
+    <td class="num" data-label="Done / s">{{ row.per_sec }}</td>
+    <td class="num" data-label="Failed / min">{{ row.failures }}</td>
+    <td class="num" data-label="Workers">{{ row.workers }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}

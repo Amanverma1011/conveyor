@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block scripts %}<script src="/ui/app.js" defer></script>{% endblock %}
+{% block body %}
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="name" href="/ui">conveyor</a>
+  <nav aria-label="Main">
+    <a href="/ui"{% if section == "queues" %} aria-current="page"{% endif %}>Queues</a>
+    <a href="/ui/jobs"{% if section == "jobs" %} aria-current="page"{% endif %}>Jobs</a>
+    <a href="/ui/schedules"{% if section == "schedules" %} aria-current="page"{% endif %}>Schedules</a>
+  </nav>
+  <p class="link" id="link" role="status">Not live</p>
+  {% if login %}<form method="post" action="/ui/logout"><button class="quiet">Log out</button></form>{% endif %}
+</header>
+<main id="main">
+  <h1>{{ title }}</h1>
+  {% if let Some(text) = notice %}<p class="notice" role="status">{{ text }}</p>{% endif %}
+  {# both parts are rendered from templates of their own, which escape what they show #}
+  {{ fixed|safe }}
+  <div id="live" data-page="{{ address }}" data-version="{{ version }}">{{ live|safe }}</div>
+</main>
+{% endblock %}

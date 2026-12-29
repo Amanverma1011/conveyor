@@ -10,6 +10,9 @@ data:
   RUST_LOG: info,sqlx=warn
   CONVEYOR_OBSERVE_QUEUES: default
   CONVEYOR_RETENTION_HOURS: "168"
+  # For each pod. 6 API pods and 10 workers use up to 160 connections, plus the pods of a
+  # rollout; see the connection budget in docs/DEPLOY.md.
+  CONVEYOR_DB_MAX_CONNECTIONS: "10"
   CONVEYOR_QUEUE: default
   CONVEYOR_CONCURRENCY: "32"
   # Below the worker pod's terminationGracePeriodSeconds (35).

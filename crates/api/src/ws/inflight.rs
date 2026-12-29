@@ -14,7 +14,7 @@ use futures_util::future::join_all;
 use uuid::Uuid;
 
 use super::labels;
-use super::protocol::AckOutcome;
+use conveyor_protocol::ws::AckOutcome;
 
 struct Held {
     lease: Lease,
@@ -51,6 +51,16 @@ impl Held {
 pub(crate) struct Dropped {
     pub job_id: Uuid,
     pub attempt: i32,
+}
+
+/// A worker's result for one attempt.
+pub(crate) struct Ack {
+    pub job_id: Uuid,
+    pub attempt: i32,
+    pub outcome: AckOutcome,
+    pub message: Option<String>,
+    /// How long the worker asks to wait before a retry.
+    pub retry_after: Option<Duration>,
 }
 
 /// What happened to an `ack`.
@@ -97,21 +107,18 @@ impl InFlight {
         true
     }
 
-    /// Records the worker's result for `job_id` at `attempt`.
+    /// Records the worker's result.
     pub(crate) async fn ack<S: JobStore>(
         &mut self,
         store: &S,
         retry: &RetryPolicy,
-        job_id: Uuid,
-        attempt: i32,
-        outcome: AckOutcome,
-        message: Option<String>,
+        ack: Ack,
     ) -> Result<AckResult, CoreError> {
-        let entry = match self.jobs.entry(job_id) {
-            Slot::Occupied(slot) if slot.get().attempt == attempt => slot.remove(),
+        let entry = match self.jobs.entry(ack.job_id) {
+            Slot::Occupied(slot) if slot.get().attempt == ack.attempt => slot.remove(),
             _ => return Ok(AckResult::Stale),
         };
-        let written = match outcome {
+        let written = match ack.outcome {
             AckOutcome::Ok => {
                 let written = store.complete(entry.lease).await;
                 entry.count(match &written {
@@ -122,16 +129,16 @@ impl InFlight {
                 written
             }
             AckOutcome::Retryable | AckOutcome::Permanent => {
-                let kind = if outcome == AckOutcome::Permanent {
+                let kind = if ack.outcome == AckOutcome::Permanent {
                     FailureKind::Permanent
                 } else {
                     FailureKind::Retryable
                 };
-                let message = match message {
+                let message = match ack.message {
                     Some(message) => message,
                     None => format!("worker reported a {kind:?} failure without a message"),
                 };
-                fail(store, retry, &entry, kind, &message).await
+                fail(store, retry, &entry, kind, &message, ack.retry_after).await
             }
         };
         match written {
@@ -230,7 +237,7 @@ impl InFlight {
             if let Some(entry) = self.jobs.remove(&id) {
                 let message = format!("timed out after {}s", entry.timeout_secs);
                 record(
-                    fail(store, retry, &entry, FailureKind::Retryable, &message).await,
+                    fail(store, retry, &entry, FailureKind::Retryable, &message, None).await,
                     id,
                 );
                 dropped.push(entry.dropped(id));
@@ -248,7 +255,7 @@ impl InFlight {
     ) {
         for (id, entry) in self.jobs.drain() {
             record(
-                fail(store, retry, &entry, FailureKind::Retryable, reason).await,
+                fail(store, retry, &entry, FailureKind::Retryable, reason, None).await,
                 id,
             );
         }
@@ -261,6 +268,7 @@ async fn fail<S: JobStore>(
     entry: &Held,
     kind: FailureKind,
     message: &str,
+    wait: Option<Duration>,
 ) -> Result<(), CoreError> {
     let decision: FailureOutcome = decide_failure(
         entry.attempt,
@@ -268,7 +276,8 @@ async fn fail<S: JobStore>(
         kind,
         retry,
         rand::random(),
-    );
+    )
+    .at_least(wait);
     let written = store.fail(entry.lease, message, decision).await;
     entry.count(match (&written, decision) {
         (Ok(()), FailureOutcome::RetryAfter(_)) => "retried",

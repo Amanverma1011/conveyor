@@ -23,11 +23,11 @@ spec:
       containers:
         - name: postgres
           image: postgres:18
+          args: ["-c", "max_connections=250"]
           env:
             - { name: POSTGRES_USER, value: conveyor }
             - { name: POSTGRES_PASSWORD, value: conveyor }
             - { name: POSTGRES_DB, value: conveyor }
-            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
           ports:
             - { name: postgres, containerPort: 5432 }
           securityContext:
@@ -40,7 +40,8 @@ spec:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 1Gi }
           volumeMounts:
-            - { name: data, mountPath: /var/lib/postgresql/data }
+            # the image keeps its data in a folder per version below this
+            - { name: data, mountPath: /var/lib/postgresql }
             - { name: run, mountPath: /var/run/postgresql }
       volumes:
         - { name: data, emptyDir: {} }

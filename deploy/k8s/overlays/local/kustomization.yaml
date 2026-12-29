@@ -12,9 +12,10 @@ secretGenerator:
     options:
       disableNameSuffixHash: true
     literals:
-      - DATABASE_URL=postgres://conveyor:conveyor@postgres:5432/conveyor
+      # with the namespace, because KEDA opens this address from its own
+      - DATABASE_URL=postgres://conveyor:conveyor@postgres.conveyor:5432/conveyor
       - CONVEYOR_API_TOKEN=local-dev-token
 images:
-  - name: ghcr.io/amanverma1011/conveyor
+  - name: conveyor
     newName: conveyor
     newTag: dev

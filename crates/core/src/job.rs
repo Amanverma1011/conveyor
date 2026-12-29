@@ -2,100 +2,9 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use conveyor_protocol::{JobState, limits};
+
 use crate::cursor::Cursor;
-use crate::error::{CoreError, Result};
-
-/// Input bounds. They live in one place so the API, the docs and the tests agree.
-pub mod limits {
-    pub const MAX_QUEUE_LEN: usize = 64;
-    pub const MAX_KIND_LEN: usize = 128;
-    pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 255;
-    pub const MAX_GROUP_KEY_LEN: usize = 128;
-    pub const MAX_PAYLOAD_BYTES: usize = 256 * 1024;
-    pub const PRIORITY_RANGE: std::ops::RangeInclusive<i16> = -100..=100;
-    pub const MAX_ATTEMPTS_RANGE: std::ops::RangeInclusive<i32> = 1..=100;
-    pub const TIMEOUT_SECS_RANGE: std::ops::RangeInclusive<i32> = 1..=86_400;
-    pub const DEFAULT_MAX_ATTEMPTS: i32 = 5;
-    pub const DEFAULT_TIMEOUT_SECS: i32 = 300;
-    /// Most jobs in one batch enqueue.
-    pub const MAX_BATCH: usize = 500;
-    /// Range of a kind's `rate_per_sec`.
-    pub const RATE_RANGE: std::ops::RangeInclusive<f64> = 0.001..=100_000.0;
-    /// Largest `burst` and `max_running` of a kind.
-    pub const MAX_LIMIT: i32 = 1_000_000;
-    pub const MAX_LIST_LIMIT: u32 = 500;
-    /// Longest relative start delay, the range of the API's `delay_secs`.
-    pub const MAX_DELAY_SECS: u64 = u32::MAX as u64;
-}
-
-/// Lifecycle of a job.
-///
-/// ```text
-///   enqueue ──► available ──claim──► running ──ok──► succeeded
-///                 ▲   │                 │
-///                 │   └─cancel─► cancelled
-///                 │                     │ error / lease expired
-///                 │                     ├─cancel requested─► cancelled
-///                 └──── retry (backoff) ┤
-///                                       └─ attempts exhausted / permanent ──► dead
-///   dead ──requeue──► available
-/// ```
-///
-/// A job scheduled for later is `available` with `run_at` in the future; there is no
-/// separate state, so the claim query has a single predicate to index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum JobState {
-    Available,
-    Running,
-    Succeeded,
-    Dead,
-    Cancelled,
-}
-
-impl JobState {
-    pub const ALL: [JobState; 5] = [
-        JobState::Available,
-        JobState::Running,
-        JobState::Succeeded,
-        JobState::Dead,
-        JobState::Cancelled,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            JobState::Available => "available",
-            JobState::Running => "running",
-            JobState::Succeeded => "succeeded",
-            JobState::Dead => "dead",
-            JobState::Cancelled => "cancelled",
-        }
-    }
-
-    pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            JobState::Succeeded | JobState::Dead | JobState::Cancelled
-        )
-    }
-}
-
-impl std::str::FromStr for JobState {
-    type Err = CoreError;
-
-    fn from_str(s: &str) -> Result<Self> {
-        JobState::ALL
-            .into_iter()
-            .find(|state| state.as_str() == s)
-            .ok_or_else(|| CoreError::validation(format!("unknown job state `{s}`")))
-    }
-}
-
-impl std::fmt::Display for JobState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
 
 /// A job as stored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -205,6 +114,8 @@ pub struct ListFilter {
     pub state: Option<JobState>,
     /// Needs `queue`: a group belongs to one queue.
     pub group_key: Option<String>,
+    /// Needs `queue`.
+    pub kind: Option<String>,
     pub before: Option<Cursor>,
     pub limit: u32,
 }

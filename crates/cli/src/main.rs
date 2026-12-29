@@ -2,26 +2,28 @@
 //!
 //! * `migrate` applies schema migrations (an init container of the API pod runs it)
 //! * `serve`   runs the HTTP API and the maintenance loop
+//! * `keys`    creates, lists and revokes API keys
 //! * `work`    runs a worker for one queue
 //! * `bench`   measures throughput and pickup latency against a real database
 
 mod bench;
 mod config;
 mod demo;
+mod keys;
+mod serve;
 mod shutdown;
 mod telemetry;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use clap::Parser;
-use conveyor_api::AppState;
-use conveyor_api::ws::{WorkerSocketConfig, WorkerSockets};
+use conveyor_delivery::{Deliveries, Endpoints, Reach};
 use conveyor_postgres::{PgJobStore, PoolConfig};
-use conveyor_runtime::{MaintenanceConfig, Worker, WorkerConfig, run_maintenance};
+use conveyor_runtime::{Handlers, Worker, WorkerConfig};
 
-use crate::config::{Cli, Command, ServeArgs, WorkArgs};
+use crate::config::{Cli, Command, WorkArgs};
 
 // mimalloc replaces the platform allocator, so every build and platform uses the
 // same one; compare with `conveyor bench` before changing it
@@ -50,67 +52,37 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("migrations applied");
             Ok(())
         }
-        Command::Serve(args) => serve(pool, args).await,
+        Command::Serve(args) => serve::run(pool, args).await,
+        Command::Keys(args) => keys::run(&PgJobStore::new(pool), args.command).await,
         Command::Work(args) => work(pool, args).await,
         Command::Bench(args) => bench::run(pool, args).await,
     }
 }
 
-async fn serve(pool: sqlx::PgPool, args: ServeArgs) -> anyhow::Result<()> {
-    if args.migrate {
-        conveyor_postgres::migrate(&pool)
-            .await
-            .context("running migrations")?;
-    }
-    let metrics = telemetry::install_metrics()?;
-    let store = Arc::new(PgJobStore::new(pool));
-    let shutdown = shutdown::token().context("installing signal handlers")?;
-
-    let ops = tokio::spawn(telemetry::serve_ops(
-        args.metrics_bind.clone(),
-        metrics,
-        shutdown.clone(),
-    ));
-
-    let maintenance = MaintenanceConfig {
-        retention: Duration::from_secs(args.retention_hours * 3600),
-        // zero is the explicit "never"
-        dead_retention: (args.dead_retention_hours > 0)
-            .then(|| Duration::from_secs(args.dead_retention_hours * 3600)),
-        observe_queues: args.observe_queues.clone(),
-        ..MaintenanceConfig::default()
+/// The demo handlers, and one per configured HTTPS endpoint.
+fn handlers(args: &WorkArgs) -> anyhow::Result<Handlers> {
+    let demo = demo::handlers();
+    let Some(path) = &args.endpoints_file else {
+        return Ok(demo);
     };
-    let maintenance_task = tokio::spawn(run_maintenance(
-        Arc::clone(&store),
-        maintenance,
-        shutdown.clone(),
-    ));
-
-    if args.api_token.is_none() {
-        tracing::warn!("CONVEYOR_API_TOKEN is not set: the API accepts unauthenticated requests");
-    }
-    let socket_config = WorkerSocketConfig::default();
-    let socket_grace = socket_config.drain_grace + Duration::from_secs(2);
-    let sockets = WorkerSockets::new(socket_config, shutdown.clone());
-    let state = AppState {
-        store,
-        api_token: args.api_token.map(Into::into),
-        sockets: sockets.clone(),
+    let reach = if args.dev_insecure_endpoints {
+        tracing::warn!("--dev-insecure-endpoints: deliveries may go to private addresses");
+        Reach::AnywhereInsecure
+    } else {
+        Reach::Public
     };
-    let listener = tokio::net::TcpListener::bind(&args.bind)
-        .await
-        .with_context(|| format!("binding {}", args.bind))?;
-    tracing::info!(addr = %args.bind, "API listening");
-    axum::serve(listener, conveyor_api::router(state))
-        .with_graceful_shutdown(shutdown.clone().cancelled_owned())
-        .await?;
-    // upgraded worker sockets outlive the HTTP server; let them drain first
-    if !sockets.wait(socket_grace).await {
-        tracing::warn!("worker sockets still open after the drain grace; their leases will expire");
+    let json = std::fs::read_to_string(path)
+        .with_context(|| format!("reading the endpoints file {}", path.display()))?;
+    let endpoints = Endpoints::from_json(&json, reach)
+        .with_context(|| format!("in the endpoints file {}", path.display()))?;
+    for kind in endpoints.kinds() {
+        ensure!(
+            demo.kinds().all(|taken| taken != kind),
+            "the endpoint for `{kind}` would replace a built-in handler"
+        );
+        tracing::info!(kind, "delivering over HTTPS");
     }
-    maintenance_task.await?;
-    ops.await??;
-    Ok(())
+    Ok(Deliveries::new(endpoints)?.register(demo))
 }
 
 async fn work(pool: sqlx::PgPool, args: WorkArgs) -> anyhow::Result<()> {
@@ -126,8 +98,8 @@ async fn work(pool: sqlx::PgPool, args: WorkArgs) -> anyhow::Result<()> {
         shutdown_grace: Duration::from_secs(args.shutdown_grace_secs),
         ..WorkerConfig::new(&args.queue, args.worker_id()?)
     };
-    let worker =
-        Worker::new(store, demo::handlers(), config).context("invalid worker configuration")?;
+    let handlers = handlers(&args)?;
+    let worker = Worker::new(store, handlers, config).context("invalid worker configuration")?;
     let listener =
         conveyor_postgres::spawn_wakeup_listener(pool, args.queue.clone(), worker.wake_handle());
     let ops = tokio::spawn(telemetry::serve_ops(

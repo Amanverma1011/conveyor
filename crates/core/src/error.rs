@@ -21,6 +21,12 @@ pub enum CoreError {
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
+impl From<conveyor_protocol::UnknownState> for CoreError {
+    fn from(error: conveyor_protocol::UnknownState) -> Self {
+        Self::Validation(error.to_string())
+    }
+}
+
 impl CoreError {
     pub fn validation(msg: impl Into<String>) -> Self {
         Self::Validation(msg.into())

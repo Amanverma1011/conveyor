@@ -1,0 +1,18 @@
+# Starting point for a real cluster: copy it and change the marked lines. The namespace
+# and the image are set here and nowhere else.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: conveyor # change: also renames the Namespace object
+resources:
+  - ../../base
+  # one of these two; both end TLS and carry WebSockets
+  - ingress.yaml
+  # - gateway.yaml
+# components:
+#   - ../../components/keda # workers scaled on queue depth
+images:
+  - name: conveyor
+    newName: registry.example.com/conveyor # change
+    newTag: change-me # change: a version, never `latest`
+# The Secret `conveyor-secrets` with DATABASE_URL and CONVEYOR_API_TOKEN must exist in the
+# namespace. Create it from your secret manager, not from a file in the repository.

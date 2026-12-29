@@ -1,0 +1,14 @@
+# Scales workers on queue depth instead of CPU. Needs KEDA (https://keda.sh) in the
+# cluster. Add it to an overlay under `components`.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - scaled-object.yaml
+patches:
+  # two autoscalers on one Deployment would fight
+  - patch: |-
+      $patch: delete
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: conveyor-worker

@@ -36,11 +36,16 @@ people's data.
 
 **API**
 
-- Bearer-token auth on every `/v1` route, WebSocket workers included, compared in
-  constant time. Without `CONVEYOR_API_TOKEN` the API accepts everyone and logs a
-  warning: that is for local development only.
-- `/healthz` and `/readyz` need no token, for the kubelet.
-- `/metrics` needs no token either, so it has its own port (`--metrics-bind`, 9090 by
+- Authentication on every `/v1` route, WebSocket workers included. API keys have a role
+  (`producer`, `worker`, `admin`), can be limited to queues, and can be revoked. Only the
+  SHA-256 of a key's 256 random bits is stored. The root token is compared in constant
+  time.
+- `serve` refuses to start if no root token and no admin key exists. Only `--dev-no-auth`
+  turns authentication off.
+- Requests are rate limited per key, on each API replica. Requests without a valid key are
+  not: limit those by address in front of the API.
+- `/healthz` and `/readyz` need no key, for the kubelet.
+- `/metrics` needs no key either, so it has its own port (`--metrics-bind`, 9090 by
   default), which the Kubernetes Service does not expose. Outside Kubernetes, bind it to
   an address that only Prometheus can reach.
 - The API speaks plain HTTP. Terminate TLS in front of it.
@@ -51,6 +56,20 @@ people's data.
   WebSocket worker.
 - Database errors are logged, never returned to clients.
 
+**Dashboard**
+
+- Needs an admin key. The browser gets a random session token, never the key; the cookie is
+  `HttpOnly`, `Secure` and `SameSite=Strict`, and only the token's hash is stored.
+- Job data is escaped by the templates. The content security policy allows no inline script and
+  nothing from other hosts, and other sites cannot frame it.
+- Forms and WebSockets from another origin are refused.
+
+**HTTP delivery**
+
+- Jobs go only to endpoints from the worker's configuration, over HTTPS, to public addresses.
+  Names are checked after resolving, and redirects and proxies are not used.
+- Requests are signed with HMAC-SHA256 and a timestamp.
+
 **Containers**
 
 - Distroless image, non-root UID 65532, read-only root filesystem, all capabilities
@@ -60,7 +79,7 @@ people's data.
 
 - `unsafe_code = "forbid"` in the workspace.
 - `cargo deny`: RustSec advisories, licenses and sources.
-- CodeQL on the Rust code and the workflows, gitleaks on every push to `main` and pull
+- CodeQL on the Rust and TypeScript code and the workflows, gitleaks on every push to `main` and pull
   request, and a review of new dependencies. CodeQL and the dependency review are
   skipped while the repository is private, unless they are enabled there.
 - Renovate opens dependency updates once its token is configured.

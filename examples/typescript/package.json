@@ -1,0 +1,19 @@
+{
+  "name": "conveyor-typescript-samples",
+  "private": true,
+  "type": "module",
+  "description": "A producer and a worker built on the TypeScript SDK",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "producer": "node producer.ts",
+    "worker": "node worker.ts",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "conveyor-sdk": "file:../../sdk/typescript"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^7.1"
+  }
+}

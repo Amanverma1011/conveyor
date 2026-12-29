@@ -18,11 +18,11 @@ macro_rules! ready {
     };
 }
 
-// Each kind is read separately, through its own part of the index, so jobs of kinds
+// each kind is read separately, through its own part of the index, so jobs of kinds
 // this worker does not take cost nothing however many wait. What comes out is merged
 // by priority, except for `$6` jobs taken by age whatever their priority.
 //
-// Pauses and limits are read here, not from a cache, so they hold for every claim that
+// pauses and limits are read here, not from a cache, so they hold for every claim that
 // starts after they are set. `$7` is how many jobs of each kind the caller may take
 // under its limits; null for a kind without limits, and a kind that has limits after
 // all is then left alone.
