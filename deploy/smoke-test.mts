@@ -161,7 +161,8 @@ async function losesNothingInARollout(): Promise<void> {
         await sleep(1_500)
     })
     const working = worker.run(stop.signal)
-    const rollout = spawn('sh', ['-c', `kubectl -n ${namespace} rollout restart deploy/conveyor-api && kubectl -n ${namespace} rollout status deploy/conveyor-api --timeout=300s`], { stdio: 'inherit' })
+    kubectl('rollout', 'restart', 'deploy/conveyor-api')
+    const rollout = spawn('kubectl', ['--namespace', namespace ?? '', 'rollout', 'status', 'deploy/conveyor-api', '--timeout=300s'], { stdio: 'inherit' })
     let rolling = true
     const rolled = new Promise<number | null>((resolve) => rollout.on('exit', (code) => {
         rolling = false
