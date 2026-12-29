@@ -15,10 +15,10 @@ use uuid::Uuid;
 
 use super::frames::{Close, write_frames};
 use super::handshake::{self, Hello};
-use super::inflight::{AckResult, Dropped, InFlight};
-use super::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage, close};
+use super::inflight::{Ack, AckResult, Dropped, InFlight};
 use super::{WorkerSocketConfig, WorkerSockets, presence};
 use crate::auth::Caller;
+use conveyor_protocol::ws::{ClientMessage, PROTOCOL_VERSION, ServerMessage, close};
 
 /// Shortest time between a claim and one caused by a notification. A producer that
 /// enqueues thousands of jobs a second would otherwise make every idle session claim
@@ -93,6 +93,7 @@ async fn serve<S: JobStore + KeyStore>(
         last_seen: Instant::now(),
         last_claim: Instant::now(),
         next_claim: Instant::now(),
+        winding_down: None,
     };
     let close = match session.send(&welcome) {
         Ok(()) => session.run(stream, &replaced, sockets).await,
@@ -124,6 +125,15 @@ pub(super) struct Session<'a, S> {
     pub(super) last_claim: Instant,
     /// When to look for work next.
     pub(super) next_claim: Instant,
+    /// Set once no more jobs are claimed for this session.
+    pub(super) winding_down: Option<WindingDown>,
+}
+
+/// Who ended the session. Either way the jobs in hand may finish.
+#[derive(Clone, Copy)]
+pub(super) enum WindingDown {
+    Worker,
+    Server { until: Instant },
 }
 
 impl<S: JobStore + KeyStore> Session<'_, S> {
@@ -138,7 +148,6 @@ impl<S: JobStore + KeyStore> Session<'_, S> {
         let mut sweep = interval(self.config.sweep_interval);
         let mut renew = interval(self.config.lease / 3);
         let mut announce = interval(WorkerSession::ANNOUNCE_EVERY);
-        let mut drain_until: Option<Instant> = None;
         loop {
             let result = tokio::select! {
                 frame = stream.next() => self.on_frame(frame).await,
@@ -147,28 +156,35 @@ impl<S: JobStore + KeyStore> Session<'_, S> {
                     let lost = self.held.renew(self.store.as_ref(), self.config.lease, self.config.ping_interval).await;
                     self.cancel(lost)
                 }
-                _ = announce.tick(), if drain_until.is_none() => {
+                _ = announce.tick(), if self.winding_down.is_none() => {
                     presence::announce(self.store.as_ref(), &self.presence, self.config.ping_interval).await;
                     self.check_key().await
                 }
-                () = tokio::time::sleep_until(self.next_claim.into()), if drain_until.is_none() => self.claim().await,
-                Ok(()) = ready.changed(), if drain_until.is_none() => {
+                () = tokio::time::sleep_until(self.next_claim.into()), if self.winding_down.is_none() => self.claim().await,
+                Ok(()) = ready.changed(), if self.winding_down.is_none() => {
                     self.next_claim = self.next_claim.min(self.last_claim + WAKE_GAP);
                     Ok(())
                 }
                 () = replaced.cancelled() => Err(Close::new(close::REPLACED, "a newer connection took this worker id")),
-                () = shutdown.cancelled(), if drain_until.is_none() => {
-                    drain_until = Some(Instant::now() + self.config.drain_grace);
+                () = shutdown.cancelled(), if self.winding_down.is_none() => {
+                    let until = Instant::now() + self.config.drain_grace;
+                    self.winding_down = Some(WindingDown::Server { until });
                     self.send(&ServerMessage::Drain {})
                 }
             };
             if let Err(close) = result {
                 return close;
             }
-            if let Some(until) = drain_until
-                && (self.held.is_empty() || Instant::now() >= until)
-            {
-                return Close::new(close::GOING_AWAY, "server shutting down");
+            match self.winding_down {
+                Some(WindingDown::Worker) if self.held.is_empty() => {
+                    return Close::new(close::DRAINED, "drained");
+                }
+                Some(WindingDown::Server { until })
+                    if self.held.is_empty() || Instant::now() >= until =>
+                {
+                    return Close::new(close::GOING_AWAY, "server shutting down");
+                }
+                _ => {}
             }
         }
     }
@@ -197,17 +213,18 @@ impl<S: JobStore + KeyStore> Session<'_, S> {
                 attempt,
                 outcome,
                 message,
+                retry_after_secs,
             }) => {
+                let ack = Ack {
+                    job_id,
+                    attempt,
+                    outcome,
+                    message,
+                    retry_after: retry_after_secs.map(|s| Duration::from_secs(s.into())),
+                };
                 let result = self
                     .held
-                    .ack(
-                        self.store.as_ref(),
-                        &self.config.retry,
-                        job_id,
-                        attempt,
-                        outcome,
-                        message,
-                    )
+                    .ack(self.store.as_ref(), &self.config.retry, ack)
                     .await;
                 match result {
                     Ok(AckResult::Recorded) => {}
@@ -220,6 +237,10 @@ impl<S: JobStore + KeyStore> Session<'_, S> {
                     }
                 }
                 self.claim().await
+            }
+            Ok(ClientMessage::Drain {}) => {
+                self.winding_down.get_or_insert(WindingDown::Worker);
+                Ok(())
             }
             Err(error) => Err(Close::new(close::INVALID, format!("bad frame: {error}"))),
         }

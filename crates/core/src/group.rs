@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
-use crate::job::limits;
+use conveyor_protocol::limits;
 
 /// A group key is free text, but short and printable: it appears in URLs and logs.
 pub fn validate_group_key(key: &str) -> Result<()> {

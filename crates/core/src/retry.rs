@@ -19,6 +19,23 @@ pub enum FailureOutcome {
     Dead,
 }
 
+/// Longest wait a failure may ask for.
+const MAX_REQUESTED_WAIT: Duration = Duration::from_hours(24);
+
+impl FailureOutcome {
+    /// Makes a retry wait at least as long as the failure asked for, for example with a
+    /// `Retry-After` header.
+    #[must_use]
+    pub fn at_least(self, wait: Option<Duration>) -> Self {
+        match (self, wait) {
+            (Self::RetryAfter(delay), Some(wait)) => {
+                Self::RetryAfter(delay.max(wait.min(MAX_REQUESTED_WAIT)))
+            }
+            _ => self,
+        }
+    }
+}
+
 /// Exponential backoff with "equal jitter".
 ///
 /// The delay before attempt `n + 1` is drawn uniformly from `[d/2, d]` where
@@ -116,6 +133,22 @@ mod tests {
     fn permanent_failures_go_straight_to_dead() {
         let out = decide_failure(1, 10, FailureKind::Permanent, &policy(), 0.5);
         assert_eq!(out, FailureOutcome::Dead);
+    }
+
+    #[test]
+    fn a_requested_wait_only_ever_lengthens_a_retry() {
+        let secs = |s| Some(Duration::from_secs(s));
+        let retry = FailureOutcome::RetryAfter(Duration::from_secs(10));
+        assert_eq!(retry.at_least(None), retry);
+        assert_eq!(retry.at_least(secs(5)), retry);
+        let longer = FailureOutcome::RetryAfter(Duration::from_secs(60));
+        assert_eq!(retry.at_least(secs(60)), longer);
+        let capped = FailureOutcome::RetryAfter(MAX_REQUESTED_WAIT);
+        assert_eq!(retry.at_least(secs(u64::MAX)), capped);
+        assert_eq!(
+            FailureOutcome::Dead.at_least(secs(60)),
+            FailureOutcome::Dead
+        );
     }
 
     #[test]

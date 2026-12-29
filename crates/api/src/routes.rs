@@ -4,14 +4,13 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use conveyor_core::{CoreError, Cursor, Job, JobState, JobStore, ListFilter};
+use conveyor_protocol::{BatchItem, BatchReply, BatchRequest, EnqueueRequest, JobPage, JobView};
 use garde::Validate;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::Caller;
-use crate::dto::{
-    AttemptList, BatchItem, BatchReply, BatchRequest, EnqueueRequest, JobPage, JobView, ListQuery,
-};
+use crate::dto::{AttemptList, ListQuery, job_view, new_job};
 use crate::error::{ApiError, ApiResult};
 
 const DEFAULT_PAGE: u32 = 50;
@@ -44,13 +43,10 @@ pub async fn enqueue<S: JobStore>(
                 .map_err(|_| ApiError::bad_request("Idempotency-Key must be ASCII"))
         })
         .transpose()?;
-    let outcome = state
-        .store
-        .enqueue(request.into_new_job(header_key)?)
-        .await?;
+    let outcome = state.store.enqueue(new_job(request, header_key)?).await?;
 
     let replayed = outcome.is_duplicate();
-    let job = JobView::from(outcome.into_job());
+    let job = job_view(outcome.into_job());
     let location = HeaderValue::from_str(&format!("/v1/jobs/{}", job.id)).ok();
     let mut response = if replayed {
         let mut r = (StatusCode::OK, Json(job)).into_response();
@@ -79,7 +75,7 @@ pub async fn enqueue_batch<S: JobStore>(
     let jobs = request
         .jobs
         .into_iter()
-        .map(|job| job.into_new_job(None))
+        .map(|job| new_job(job, None))
         .collect::<ApiResult<Vec<_>>>()?;
     let outcomes = state.store.enqueue_batch(jobs).await?;
     let jobs = outcomes
@@ -98,9 +94,8 @@ pub async fn get_job<S: JobStore>(
     id: Result<Path<Uuid>, PathRejection>,
 ) -> ApiResult<Json<JobView>> {
     let Path(id) = id?;
-    Ok(Json(
-        visible_job(state.store.as_ref(), &caller, id).await?.into(),
-    ))
+    let job = visible_job(state.store.as_ref(), &caller, id).await?;
+    Ok(Json(job_view(job)))
 }
 
 pub async fn list_attempts<S: JobStore>(
@@ -139,7 +134,7 @@ pub async fn list_jobs<S: JobStore>(
     } else {
         None
     };
-    let jobs = jobs.into_iter().map(JobView::from).collect();
+    let jobs = jobs.into_iter().map(job_view).collect();
     Ok(Json(JobPage { jobs, next_before }))
 }
 
@@ -158,7 +153,7 @@ pub async fn cancel_job<S: JobStore>(
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(job.into())))
+    Ok((status, Json(job_view(job))))
 }
 
 pub async fn retry_job<S: JobStore>(
@@ -168,7 +163,7 @@ pub async fn retry_job<S: JobStore>(
 ) -> ApiResult<Json<JobView>> {
     let Path(id) = id?;
     visible_job(state.store.as_ref(), &caller, id).await?;
-    Ok(Json(state.store.requeue_dead(id).await?.into()))
+    Ok(Json(job_view(state.store.requeue_dead(id).await?)))
 }
 
 /// Liveness: the process is up. Never touches the database, so a database outage

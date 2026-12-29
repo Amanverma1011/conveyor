@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 conveyor-core.workspace = true
+conveyor-protocol.workspace = true
 axum.workspace = true
 time.workspace = true
 futures-util.workspace = true

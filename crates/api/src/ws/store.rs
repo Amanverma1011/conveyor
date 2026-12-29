@@ -5,12 +5,15 @@ use std::time::Instant;
 use conveyor_core::{ClaimRequest, JobStore, KeyStore, oldest_slots};
 
 use super::frames::Close;
-use super::protocol::{ServerMessage, close};
 use super::session::Session;
+use conveyor_protocol::ws::{ServerMessage, close};
 
 impl<S: JobStore + KeyStore> Session<'_, S> {
-    /// Claims up to the free credits and sends the jobs.
+    /// Claims up to the free credits and sends the jobs, unless the session is ending.
     pub(super) async fn claim(&mut self) -> Result<(), Close> {
+        if self.winding_down.is_some() {
+            return Ok(());
+        }
         self.last_claim = Instant::now();
         self.next_claim = self.last_claim + self.config.poll_interval;
         let held = u32::try_from(self.held.len()).unwrap_or(u32::MAX);

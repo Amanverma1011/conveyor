@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
 use crate::group::validate_group_key;
-use crate::job::limits;
 use crate::new_job::{validate_kind, validate_queue_name};
+use conveyor_protocol::limits;
 
 /// What to pause in a queue. Jobs already running are not touched.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -9,10 +9,11 @@
 //!   hello {protocol, worker_id, queue, kinds, credits} ─►
 //!                                     ◄─ hello {protocol, session_id, ...}
 //!                                     ◄─ job {job_id, attempt, kind, payload, ...}
-//!   ack {job_id, attempt, outcome, message?}         ─►
+//!   ack {job_id, attempt, outcome, ...}              ─►
 //!                                     ◄─ cancel {job_id, attempt}
 //!   ping {t}                                         ─►
 //!                                     ◄─ pong {t}
+//!   drain {}   (worker shutting down)                ─►
 //!                                     ◄─ drain {}   (server shutting down)
 //! ```
 
@@ -37,12 +38,14 @@ pub mod close {
     pub const KEY_REVOKED: u16 = 4005;
     /// Malformed or invalid message (standard "policy violation").
     pub const INVALID: u16 = 1008;
+    /// The worker drained: every job it had is acknowledged (standard "normal closure").
+    pub const DRAINED: u16 = 1000;
     /// The server is shutting down (standard "going away").
     pub const GOING_AWAY: u16 = 1001;
 }
 
 /// Frames a worker sends.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientMessage {
     Hello {
@@ -59,15 +62,22 @@ pub enum ClientMessage {
         attempt: i32,
         outcome: AckOutcome,
         /// Error message for `retryable` and `permanent`.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// Only for `retryable`: wait at least this long before the next attempt, for
+        /// example because a service answered 429.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_secs: Option<u32>,
     },
+    /// Send no more jobs. The worker acknowledges the ones it has, and the server then
+    /// closes with 1000.
+    Drain {},
     /// Keeps the connection alive. `t` is the worker's own clock, echoed in `pong` so
     /// the worker can measure the round trip.
     Ping { t: u64 },
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AckOutcome {
     Ok,
@@ -76,7 +86,7 @@ pub enum AckOutcome {
 }
 
 /// Frames the server sends.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
     Hello {

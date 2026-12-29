@@ -1,7 +1,7 @@
 //! Workers in any language over a WebSocket (`GET /v1/workers/connect`).
 //!
 //! The server claims jobs on the worker's behalf and keeps the lease tokens; the
-//! worker only runs handlers and acknowledges. See [`protocol`] for the frames and
+//! worker only runs handlers and acknowledges. See [`conveyor_protocol::ws`] for the frames and
 //! close codes, and ADR-016 for the design.
 
 mod frames;
@@ -9,7 +9,6 @@ mod handshake;
 mod inflight;
 mod labels;
 mod presence;
-pub mod protocol;
 mod registry;
 mod session;
 mod store;

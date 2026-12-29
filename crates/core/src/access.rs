@@ -10,8 +10,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::error::{CoreError, Result};
-use crate::job::limits;
 use crate::new_job::validate_queue_name;
+use conveyor_protocol::limits;
 
 /// What a key may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

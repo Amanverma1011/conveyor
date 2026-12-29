@@ -16,7 +16,7 @@ mod schedules;
 pub mod ws;
 
 pub use auth::{Access, AuthMode, Caller};
-pub use dto::{BatchReply, BatchRequest, EnqueueRequest, JobPage, JobView, ScheduleRequest};
+pub use dto::ScheduleRequest;
 pub use error::{ApiError, ApiResult};
 pub use keys::new_secret;
 

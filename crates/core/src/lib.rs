@@ -28,13 +28,14 @@ pub use access::{ApiKey, KeyHash, KeySecret, KeyStore, NewApiKey, Role};
 pub use attempt::{Attempt, AttemptOutcome};
 pub use claim::{ClaimRequest, Claimed, oldest_slots};
 pub use controls::{Bucket, KindLimit, PauseTarget, QueueControls, validate_pause};
+pub use conveyor_protocol::{JobState, limits};
 pub use cron_schedule::{
     CronSchedule, NewCronSchedule, next_fire_after, normalize_cron_expr, same_fire_times,
 };
 pub use cursor::Cursor;
 pub use error::{CoreError, Result};
 pub use group::{GroupChange, GroupStats, validate_group_key};
-pub use job::{EnqueueOutcome, Heartbeat, Job, JobState, Lease, ListFilter, limits};
+pub use job::{EnqueueOutcome, Heartbeat, Job, Lease, ListFilter};
 pub use new_job::{NewJob, validate_queue_name};
 pub use presence::{Transport, WorkerSession};
 pub use retry::{FailureKind, FailureOutcome, RetryPolicy, decide_failure};
