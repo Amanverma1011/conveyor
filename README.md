@@ -4,8 +4,8 @@ A durable background-job queue written in Rust, using only PostgreSQL for coordi
 
 You enqueue a job over HTTP ("send this email", "build this report at 2 AM") and a
 pool of workers runs it. Jobs are retried with backoff when they fail. If a worker
-crashes, its job is taken back and retried; nothing is silently lost. Workers
-autoscale on Kubernetes with queue depth.
+crashes, its job is taken back and retried; nothing is silently lost. On
+Kubernetes, workers autoscale on CPU or, with KEDA, on queue depth.
 
 The only infrastructure is Postgres. There's no Redis, no Kafka and no ZooKeeper, and
 no leader election is needed.
