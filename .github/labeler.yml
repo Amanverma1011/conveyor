@@ -20,6 +20,10 @@ deploy:
   - changed-files:
       - any-glob-to-any-file: ["deploy/**", "Dockerfile", "docker-compose.yml"]
 
+sdk:
+  - changed-files:
+      - any-glob-to-any-file: ["sdk/**", "crates/client/**", "crates/protocol/**"]
+
 examples:
   - changed-files:
       - any-glob-to-any-file: ["examples/**"]
