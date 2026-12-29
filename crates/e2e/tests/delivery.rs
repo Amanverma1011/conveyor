@@ -1,6 +1,6 @@
 //! Jobs delivered over HTTP, against a real receiver.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -16,8 +16,9 @@ use conveyor_postgres::PgJobStore;
 use conveyor_runtime::{CancellationToken, Handlers};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
+use uuid::Uuid;
 
-const SECRET: &str = "a-secret-of-more-than-32-characters";
+static SECRET: LazyLock<String> = LazyLock::new(|| Uuid::new_v4().to_string());
 
 type Seen = Arc<Mutex<Vec<(HeaderMap, Bytes)>>>;
 
@@ -59,7 +60,7 @@ async fn receiver() -> (String, Seen) {
 /// Delivers one job to `url` and waits until it ends.
 async fn run(store: &Arc<PgJobStore>, url: &str, reach: Reach, max_attempts: i32) -> Job {
     let q = queue();
-    let endpoints = json!([{ "kind": "email.send", "url": url, "secret": SECRET }]);
+    let endpoints = json!([{ "kind": "email.send", "url": url, "secret": *SECRET }]);
     let endpoints = Endpoints::from_json(&endpoints.to_string(), reach).unwrap();
     let handlers = Deliveries::new(endpoints)
         .unwrap()
@@ -95,7 +96,7 @@ async fn a_delivery_is_signed_and_carries_the_job() {
     assert!((0..5).contains(&age), "signed {age} s ago");
     assert_eq!(
         headers[SIGNATURE_HEADER],
-        sign(SECRET, timestamp, &body).unwrap()
+        sign(&SECRET, timestamp, &body).unwrap()
     );
     let body: Value = serde_json::from_slice(&body).unwrap();
     let expected = json!({

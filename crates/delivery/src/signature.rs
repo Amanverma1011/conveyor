@@ -26,27 +26,34 @@ pub fn sign(
 
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
+
     use super::sign;
+
+    /// One signed request, made with openssl. The TypeScript SDK is held to the same one.
+    #[derive(Deserialize)]
+    struct Signed {
+        secret: String,
+        timestamp: i64,
+        body: String,
+        signature: String,
+    }
 
     #[test]
     fn the_signature_covers_the_time_the_body_and_the_secret() {
-        // printf '1700000000.{"a":1}' | openssl dgst -sha256 -hmac secret
-        let expected = "v1=49f24e537407743fa4a0242bb63b94b9a47ee99cbbe071ccd8a22550ae411686";
-        assert_eq!(
-            sign("secret", 1_700_000_000, br#"{"a":1}"#).unwrap(),
-            expected
-        );
-        assert_ne!(
-            sign("secret", 1_700_000_001, br#"{"a":1}"#).unwrap(),
-            expected
-        );
-        assert_ne!(
-            sign("secret", 1_700_000_000, br#"{"a":2}"#).unwrap(),
-            expected
-        );
-        assert_ne!(
-            sign("other", 1_700_000_000, br#"{"a":1}"#).unwrap(),
-            expected
-        );
+        let known: Signed =
+            serde_json::from_str(include_str!("../testdata/signature.json")).unwrap();
+        let signature =
+            |secret: &str, timestamp, body: &str| sign(secret, timestamp, body.as_bytes()).unwrap();
+        let Signed {
+            secret,
+            timestamp,
+            body,
+            signature: expected,
+        } = known;
+        assert_eq!(signature(&secret, timestamp, &body), expected);
+        assert_ne!(signature(&secret, timestamp + 1, &body), expected);
+        assert_ne!(signature(&secret, timestamp, &format!("{body} ")), expected);
+        assert_ne!(signature(&format!("{secret}2"), timestamp, &body), expected);
     }
 }

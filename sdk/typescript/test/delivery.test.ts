@@ -4,11 +4,13 @@
  */
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { SignatureError, verifyDelivery } from '../src/delivery.ts'
 
-// the same case as in crates/delivery/src/signature.rs
-const signature = 'v1=49f24e537407743fa4a0242bb63b94b9a47ee99cbbe071ccd8a22550ae411686'
+// the server's tests use the same file
+const signedUrl = new URL('../../../crates/delivery/testdata/signature.json', import.meta.url)
+const { signature }: { signature: string } = JSON.parse(readFileSync(signedUrl, 'utf8'))
 
 function request(headers: Record<string, string>, body = '{"a":1}'): Request {
     return new Request('https://jobs.example.com/', { method: 'POST', headers, body })
