@@ -2,6 +2,7 @@
 //! `TEST_DATABASE_URL`, isolated queue names, and a worker harness.
 
 pub mod agent;
+pub mod browser;
 pub mod http;
 pub mod sockets;
 

@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::rows::{JobRow, into_jobs, job_columns};
 use crate::store::{db, notify, secs};
 
-// The states are literals: with a parameter, a generic plan cannot tell that the partial
+// the states are literals: with a parameter, a generic plan cannot tell that the partial
 // index on finished jobs applies.
 macro_rules! purge_sql {
     ($states:literal) => {

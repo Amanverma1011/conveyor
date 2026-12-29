@@ -2,8 +2,6 @@
 //! process of its own. The TypeScript SDK runs on Node and on Bun if they are installed.
 //! With `CONVEYOR_REQUIRE_TS=1`, as in CI, a missing one fails the test.
 
-use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +12,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use conveyor_client::JobView;
 use conveyor_core::{JobState, JobStore, KeyStore, NewApiKey, NewJob, Role};
-use conveyor_e2e::agent::{Agent, Sdk};
+use conveyor_e2e::agent::{self, Agent, Sdk};
 use conveyor_e2e::sockets::{Server, server, server_on};
 use conveyor_e2e::{queue, wait_for_state};
 use serde_json::{Value, json};
@@ -22,43 +20,8 @@ use uuid::Uuid;
 
 const WAIT: Duration = Duration::from_secs(15);
 
-/// Whether `node` or `bun` can run the TypeScript agent as it is.
-fn runs_typescript(program: &str) -> bool {
-    let probe = "const ok: boolean = true; process.exit(ok ? 0 : 1)";
-    let file = std::env::temp_dir().join(format!("probe-{}.ts", Uuid::new_v4()));
-    std::fs::write(&file, probe).unwrap();
-    let ran = Command::new(program).arg(&file).output();
-    std::fs::remove_file(&file).unwrap();
-    ran.is_ok_and(|out| out.status.success())
-}
-
 fn sdks() -> Vec<Sdk> {
-    let mut sdks = vec![Sdk {
-        name: "rust",
-        command: vec![env!("CARGO_BIN_EXE_conformance-agent").into()],
-    }];
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/typescript");
-    let agent = package.join("test/conformance.ts");
-    let local_bun = package.join("node_modules/.bin/bun");
-    let bun = if local_bun.exists() {
-        local_bun.to_string_lossy().into_owned()
-    } else {
-        "bun".into()
-    };
-    for (name, program) in [
-        ("typescript on node", "node".into()),
-        ("typescript on bun", bun),
-    ] {
-        if runs_typescript(&program) {
-            let command = vec![program, agent.to_string_lossy().into_owned()];
-            sdks.push(Sdk { name, command });
-        } else {
-            let required = std::env::var("CONVEYOR_REQUIRE_TS").is_ok();
-            assert!(!required, "{program} cannot run the TypeScript SDK");
-            eprintln!("skipped: {name}, because {program} cannot run TypeScript");
-        }
-    }
-    sdks
+    agent::sdks(env!("CARGO_BIN_EXE_conformance-agent"))
 }
 
 async fn api_key(server: &Server, role: Role, queues: &[&str]) -> (Uuid, String) {

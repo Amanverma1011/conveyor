@@ -1,11 +1,13 @@
 //! Runs an SDK's conformance agent as a separate process.
 
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdout, Command};
+use uuid::Uuid;
 
 /// How to start one SDK's agent.
 #[derive(Debug, Clone)]
@@ -103,4 +105,45 @@ impl Agent {
             .unwrap()
             .code()
     }
+}
+
+/// Whether `node` or `bun` can run the TypeScript agent as it is.
+fn runs_typescript(program: &str) -> bool {
+    let probe = "const ok: boolean = true; process.exit(ok ? 0 : 1)";
+    let file = std::env::temp_dir().join(format!("probe-{}.ts", Uuid::new_v4()));
+    std::fs::write(&file, probe).unwrap();
+    let ran = std::process::Command::new(program).arg(&file).output();
+    std::fs::remove_file(&file).unwrap();
+    ran.is_ok_and(|out| out.status.success())
+}
+
+/// The Rust SDK, whose agent is the program at `rust_agent`, and the TypeScript SDK on every
+/// runtime that is installed.
+pub fn sdks(rust_agent: &str) -> Vec<Sdk> {
+    let mut sdks = vec![Sdk {
+        name: "rust",
+        command: vec![rust_agent.into()],
+    }];
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/typescript");
+    let agent = package.join("test/conformance.ts");
+    let local_bun = package.join("node_modules/.bin/bun");
+    let bun = if local_bun.exists() {
+        local_bun.to_string_lossy().into_owned()
+    } else {
+        "bun".into()
+    };
+    for (name, program) in [
+        ("typescript on node", "node".into()),
+        ("typescript on bun", bun),
+    ] {
+        if runs_typescript(&program) {
+            let command = vec![program, agent.to_string_lossy().into_owned()];
+            sdks.push(Sdk { name, command });
+        } else {
+            let required = std::env::var("CONVEYOR_REQUIRE_TS").is_ok();
+            assert!(!required, "{program} cannot run the TypeScript SDK");
+            eprintln!("skipped: {name}, because {program} cannot run TypeScript");
+        }
+    }
+    sdks
 }

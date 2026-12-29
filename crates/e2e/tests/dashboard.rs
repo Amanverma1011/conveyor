@@ -4,86 +4,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use conveyor_core::{FailureOutcome, JobState, JobStore, KeyStore, NewApiKey, NewJob, Role};
+use conveyor_e2e::browser::Browser;
 use conveyor_e2e::sockets::{Server, TOKEN, server};
 use conveyor_e2e::{LEASE, queue};
 use conveyor_postgres::PgJobStore;
 use futures_util::StreamExt;
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use uuid::Uuid;
-
-/// A browser with at most one login.
-struct Browser {
-    http: Client,
-    base: String,
-    cookie: String,
-}
-
-impl Browser {
-    fn new(server: &Server) -> Self {
-        // fails if another test was first, which is fine
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let http = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .build()
-            .unwrap();
-        Self {
-            http,
-            base: server.base(),
-            cookie: String::new(),
-        }
-    }
-
-    async fn login(server: &Server, key: &str) -> Self {
-        let mut browser = Self::new(server);
-        let reply = browser.post("/ui/login", &[("key", key)]).await;
-        assert_eq!(reply.status(), StatusCode::SEE_OTHER);
-        let cookie = reply.headers()["set-cookie"].to_str().unwrap();
-        for flag in ["HttpOnly", "Secure", "SameSite=Strict"] {
-            assert!(cookie.contains(flag), "{cookie}");
-        }
-        assert!(!cookie.contains(key), "the cookie holds the key");
-        cookie
-            .split(';')
-            .next()
-            .unwrap()
-            .clone_into(&mut browser.cookie);
-        browser
-    }
-
-    async fn get(&self, path: &str) -> Response {
-        let request = self.http.get(format!("{}{path}", self.base));
-        request.header("cookie", &self.cookie).send().await.unwrap()
-    }
-
-    async fn page(&self, path: &str) -> String {
-        let reply = self.get(path).await;
-        assert_eq!(reply.status(), StatusCode::OK, "{path}");
-        reply.text().await.unwrap()
-    }
-
-    async fn post(&self, path: &str, form: &[(&str, &str)]) -> Response {
-        self.post_from(&self.base, path, form).await
-    }
-
-    async fn post_from(&self, origin: &str, path: &str, form: &[(&str, &str)]) -> Response {
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(form)
-            .finish();
-        self.http
-            .post(format!("{}{path}", self.base))
-            .header("cookie", &self.cookie)
-            .header("origin", origin)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
-            .await
-            .unwrap()
-    }
-}
 
 async fn key(server: &Server, role: Role, queues: &[&str]) -> (Uuid, String) {
     let secret = conveyor_api::new_secret().unwrap();
