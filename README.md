@@ -168,8 +168,8 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Quality gates
 
 - `clippy::pedantic` with warnings as errors, `unsafe_code = "forbid"`
-- 189 tests: 71 unit and doc tests (domain rules, cron evaluation and timezones, the
-  WebSocket protocol, which addresses are private), and 118 integration tests against real
+- 190 tests: 71 unit and doc tests (domain rules, cron evaluation and timezones, the
+  WebSocket protocol, which addresses are private), and 119 integration tests against real
   Postgres. They cover
   concurrent claims, lease fencing, crash recovery within seconds, idempotency
   races, cron exactly-once across 8 schedulers, cancellation, limits and pauses across workers, handler panics, timeouts,
