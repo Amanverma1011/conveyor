@@ -75,11 +75,11 @@ async fn insert(
     let rows: Vec<InsertedRow> = sqlx::query_as(
         concat!(r"
         --sql enqueue batch
-        insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, idempotency_key, request_fingerprint)
+        insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, idempotency_key, request_fingerprint, group_key)
         select id, queue, kind, payload, priority, max_attempts, timeout_secs,
-               coalesce(run_at, now() + make_interval(secs => delay), now()), key, fingerprint
-        from unnest($1::uuid[], $2::text[], $3::text[], $4::jsonb[], $5::int2[], $6::int4[], $7::int4[], $8::timestamptz[], $9::float8[], $10::text[], $11::text[])
-             as t(id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, delay, key, fingerprint)
+               coalesce(run_at, now() + make_interval(secs => delay), now()), key, fingerprint, group_key
+        from unnest($1::uuid[], $2::text[], $3::text[], $4::jsonb[], $5::int2[], $6::int4[], $7::int4[], $8::timestamptz[], $9::float8[], $10::text[], $11::text[], $12::text[])
+             as t(id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, delay, key, fingerprint, group_key)
         order by queue, key, id
         on conflict (queue, idempotency_key) where idempotency_key is not null do nothing
         returning ", job_columns!(), r", run_at <= now() as ready
@@ -96,6 +96,7 @@ async fn insert(
     .bind(column(jobs, |j| j.delay.map(secs)))
     .bind(column(jobs, |j| j.idempotency_key.as_deref()))
     .bind(column(jobs, stored_fingerprint))
+    .bind(column(jobs, |j| j.group_key.as_deref()))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;

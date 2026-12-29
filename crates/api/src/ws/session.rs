@@ -248,7 +248,7 @@ impl<S: JobStore> Session<'_, S> {
             })
             .await;
         let jobs = match claimed {
-            Ok(jobs) => jobs,
+            Ok(claimed) => claimed.jobs,
             Err(error) => {
                 // the next poll tick tries again
                 tracing::warn!(%error, "claim for a socket worker failed");

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use conveyor_core::{
-    ClaimRequest, CoreError, JobStore, RetryPolicy, Transport, WorkerSession, oldest_slots,
+    ClaimRequest, Claimed, CoreError, JobStore, RetryPolicy, Transport, WorkerSession, oldest_slots,
 };
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -106,6 +106,9 @@ enum Next {
     Claimed,
     /// The queue is empty: wait for NOTIFY or the poll interval.
     Idle,
+    /// Jobs are ready but a limit holds them back: also wait for one of this worker's
+    /// jobs to end, or this long.
+    Limited(Duration),
     /// The claim failed: wait this long.
     Backoff(Duration),
 }
@@ -175,6 +178,12 @@ impl<S: JobStore> Worker<S> {
                     () = self.wake.notified() => false,
                     () = tokio::time::sleep(config.poll_interval) => false,
                 },
+                Next::Limited(delay) => tokio::select! {
+                    () = shutdown.cancelled() => true,
+                    () = self.wake.notified() => false,
+                    Some(_) = in_flight.join_next() => false,
+                    () = tokio::time::sleep(delay.min(config.poll_interval)) => false,
+                },
                 Next::Backoff(delay) => tokio::select! {
                     () = shutdown.cancelled() => true,
                     () = tokio::time::sleep(delay) => false,
@@ -211,10 +220,10 @@ impl<S: JobStore> Worker<S> {
             })
             .await
         {
-            Ok(jobs) => {
+            Ok(Claimed { jobs, retry_in }) => {
                 *db_backoff = MIN_DB_BACKOFF;
                 if jobs.is_empty() {
-                    return Next::Idle;
+                    return retry_in.map_or(Next::Idle, Next::Limited);
                 }
                 for job in jobs {
                     in_flight.spawn(execute(

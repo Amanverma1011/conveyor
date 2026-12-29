@@ -25,8 +25,8 @@ pub(crate) async fn insert_job(
     let row: Option<InsertedRow> = sqlx::query_as(
         concat!(r"
         --sql insert job
-        insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, idempotency_key, request_fingerprint)
-        values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, now() + make_interval(secs => $10::float8), now()), $9, $11)
+        insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, idempotency_key, request_fingerprint, group_key)
+        values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, now() + make_interval(secs => $10::float8), now()), $9, $11, $12)
         on conflict (queue, idempotency_key) where idempotency_key is not null do nothing
         returning ", job_columns!(), r", run_at <= now() as ready
         "),
@@ -42,6 +42,7 @@ pub(crate) async fn insert_job(
     .bind(&job.idempotency_key)
     .bind(job.delay.map(secs))
     .bind(stored_fingerprint(job))
+    .bind(&job.group_key)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
@@ -139,6 +140,7 @@ pub(crate) async fn enqueue_many(pool: &PgPool, jobs: Vec<NewJob>) -> Result<u64
     let max_attempts: Vec<i32> = jobs.iter().map(|j| j.max_attempts).collect();
     let timeouts: Vec<i32> = jobs.iter().map(|j| j.timeout_secs).collect();
     let run_ats: Vec<Option<OffsetDateTime>> = jobs.iter().map(|j| j.run_at).collect();
+    let groups: Vec<Option<&str>> = jobs.iter().map(|j| j.group_key.as_deref()).collect();
     let delays: Vec<Option<f64>> = jobs.iter().map(|j| j.delay.map(secs)).collect();
 
     let mut tx = pool.begin().await.map_err(db)?;
@@ -148,11 +150,11 @@ pub(crate) async fn enqueue_many(pool: &PgPool, jobs: Vec<NewJob>) -> Result<u64
         r"
         --sql enqueue many
         with inserted as (
-            insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at)
+            insert into jobs (id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, group_key)
             select id, queue, kind, payload, priority, max_attempts, timeout_secs,
-                   coalesce(run_at, now() + make_interval(secs => delay), now())
-            from unnest($1::uuid[], $2::text[], $3::text[], $4::jsonb[], $5::int2[], $6::int4[], $7::int4[], $8::timestamptz[], $9::float8[])
-                 as t(id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, delay)
+                   coalesce(run_at, now() + make_interval(secs => delay), now()), group_key
+            from unnest($1::uuid[], $2::text[], $3::text[], $4::jsonb[], $5::int2[], $6::int4[], $7::int4[], $8::timestamptz[], $9::float8[], $10::text[])
+                 as t(id, queue, kind, payload, priority, max_attempts, timeout_secs, run_at, delay, group_key)
             returning queue, run_at
         )
         select count(*), coalesce(array_agg(distinct queue) filter (where run_at <= now()), '{}')
@@ -168,6 +170,7 @@ pub(crate) async fn enqueue_many(pool: &PgPool, jobs: Vec<NewJob>) -> Result<u64
     .bind(&timeouts)
     .bind(&run_ats)
     .bind(&delays)
+    .bind(&groups)
     .fetch_one(&mut *tx)
     .await
     .map_err(db)?;

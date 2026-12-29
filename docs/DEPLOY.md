@@ -31,7 +31,7 @@ done
 kubectl -n conveyor get hpa,pods -w
 ```
 
-KEDA targets 200 ready jobs per worker, so a backlog grows the worker deployment
+KEDA targets 200 ready jobs per worker (paused jobs do not count), so a backlog grows the worker deployment
 within one or two polling intervals (10 s), and it shrinks again after the
 2-minute cooldown.
 
@@ -57,7 +57,7 @@ Jobs those pods were running stay `running` until their lease expires
 | `/metrics` | Served on port 9090 (`CONVEYOR_METRICS_BIND`), which the Service does not expose, so no ingress can reach it |
 | Metrics | Scrape annotations are on the pods. Alert rules are in [`deploy/monitoring/alerts.yaml`](../deploy/monitoring/alerts.yaml), dashboard queries next to it. Every API replica exports the same queue gauges, so aggregate them with `max by (queue)`, never `sum` |
 | Retention | `CONVEYOR_RETENTION_HOURS` (default 7 days) bounds table size by deleting succeeded and cancelled jobs. Dead jobs are kept 30 days (`CONVEYOR_DEAD_RETENTION_HOURS`; 0 keeps them forever) |
-| Migrations | Expand/contract only (old and new pods overlap during rollout). See DECISIONS ADR-012 |
+| Migrations | Expand/contract only (old and new pods overlap during rollout). See DECISIONS ADR-012. Workers of the release before pauses and limits ignore both until they are replaced, so set them after the rollout |
 | Graceful shutdown | Keep `CONVEYOR_SHUTDOWN_GRACE_SECS` below the worker's `terminationGracePeriodSeconds` (35 s). API pods send `drain` to WebSocket workers and wait up to 20 s, so their grace period is 35 s too |
 
 ## Configuration

@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::dto::{
-    BatchItem, BatchReply, BatchRequest, EnqueueRequest, JobPage, JobView, ListQuery,
+    AttemptList, BatchItem, BatchReply, BatchRequest, EnqueueRequest, JobPage, JobView, ListQuery,
     ScheduleRequest,
 };
 use crate::error::{ApiError, ApiResult};
@@ -83,6 +83,15 @@ pub async fn get_job<S: JobStore>(
     Ok(Json(state.store.get(id).await?.into()))
 }
 
+pub async fn list_attempts<S: JobStore>(
+    State(state): State<AppState<S>>,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> ApiResult<Json<AttemptList>> {
+    let Path(id) = id?;
+    let attempts = state.store.attempts(id).await?;
+    Ok(Json(AttemptList { attempts }))
+}
+
 pub async fn list_jobs<S: JobStore>(
     State(state): State<AppState<S>>,
     query: Result<Query<ListQuery>, QueryRejection>,
@@ -92,6 +101,7 @@ pub async fn list_jobs<S: JobStore>(
     let filter = ListFilter {
         queue: query.queue,
         state: query.state,
+        group_key: query.group_key,
         before: query.before.as_deref().map(str::parse).transpose()?,
         limit: query.limit.unwrap_or(DEFAULT_PAGE),
     };

@@ -10,6 +10,7 @@ use conveyor_core::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::attempts::record_attempt;
 use crate::store::{db, secs};
 
 /// Longest error message stored per attempt. Handlers can return huge errors (a
@@ -58,15 +59,18 @@ pub(crate) async fn heartbeat(
 }
 
 pub(crate) async fn finish_cancelled(pool: &PgPool, lease: Lease) -> Result<()> {
-    let updated = sqlx::query(
+    let updated = sqlx::query(concat!(
         r"
         --sql finish cancelled
-        update jobs
-           set state = 'cancelled', finished_at = now(),
-               lease_token = null, lease_expires_at = null, locked_by = null
-         where id = $1 and lease_token = $2 and state = 'running'
-        ",
-    )
+        with ended as (
+            update jobs
+               set state = 'cancelled', finished_at = now(),
+                   lease_token = null, lease_expires_at = null, locked_by = null
+             where id = $1 and lease_token = $2 and state = 'running'
+            returning id, attempt, started_at
+        )",
+        record_attempt!("cancelled", "null")
+    ))
     .bind(lease.job_id)
     .bind(lease.token)
     .execute(pool)
@@ -81,15 +85,18 @@ pub(crate) async fn finish_cancelled(pool: &PgPool, lease: Lease) -> Result<()> 
 }
 
 pub(crate) async fn complete(pool: &PgPool, lease: Lease) -> Result<()> {
-    let updated = sqlx::query(
+    let updated = sqlx::query(concat!(
         r"
         --sql complete
-        update jobs
-           set state = 'succeeded', finished_at = now(),
-               lease_token = null, lease_expires_at = null, locked_by = null
-         where id = $1 and lease_token = $2 and state = 'running'
-        ",
-    )
+        with ended as (
+            update jobs
+               set state = 'succeeded', finished_at = now(),
+                   lease_token = null, lease_expires_at = null, locked_by = null
+             where id = $1 and lease_token = $2 and state = 'running'
+            returning id, attempt, started_at
+        )",
+        record_attempt!("succeeded", "null")
+    ))
     .bind(lease.job_id)
     .bind(lease.token)
     .execute(pool)
@@ -114,17 +121,22 @@ pub(crate) async fn fail(
         FailureOutcome::Dead => (JobState::Dead, None),
     };
     let updated = sqlx::query(
-        r"
+        concat!(
+            r"
         --sql fail
-        update jobs
-           -- a job someone asked to cancel is not retried
-           set state = case when cancel_requested_at is null then $3 else 'cancelled' end,
-               run_at = case when $4::float8 is null then run_at else now() + make_interval(secs => $4) end,
-               finished_at = case when $3 = 'dead' or cancel_requested_at is not null then now() end,
-               last_error = $5,
-               lease_token = null, lease_expires_at = null, locked_by = null
-         where id = $1 and lease_token = $2 and state = 'running'
-        ",
+        with ended as (
+            update jobs
+               -- a job someone asked to cancel is not retried
+               set state = case when cancel_requested_at is null then $3 else 'cancelled' end,
+                   run_at = case when $4::float8 is null then run_at else now() + make_interval(secs => $4) end,
+                   finished_at = case when $3 = 'dead' or cancel_requested_at is not null then now() end,
+                   last_error = $5,
+                   lease_token = null, lease_expires_at = null, locked_by = null
+             where id = $1 and lease_token = $2 and state = 'running'
+            returning id, attempt, started_at, last_error
+        )",
+            record_attempt!("failed", "ended.last_error")
+        ),
     )
     .bind(lease.job_id)
     .bind(lease.token)
@@ -192,17 +204,22 @@ pub(crate) async fn reap_expired(pool: &PgPool, policy: &RetryPolicy, limit: u32
 
     let verdicts = Verdicts::decide(expired, policy);
     let reaped = sqlx::query(
-        r"
+        concat!(
+            r"
         --sql reap expired update
-        update jobs j
-           set state = case when j.cancel_requested_at is null then u.state else 'cancelled' end,
-               run_at = case when u.delay is null then j.run_at else now() + make_interval(secs => u.delay) end,
-               finished_at = case when u.state = 'dead' or j.cancel_requested_at is not null then now() end,
-               last_error = 'lease expired: the worker crashed, was killed or stopped heartbeating',
-               lease_token = null, lease_expires_at = null, locked_by = null
-          from unnest($1::uuid[], $2::text[], $3::float8[]) as u(id, state, delay)
-         where j.id = u.id
-        ",
+        with ended as (
+            update jobs j
+               set state = case when j.cancel_requested_at is null then u.state else 'cancelled' end,
+                   run_at = case when u.delay is null then j.run_at else now() + make_interval(secs => u.delay) end,
+                   finished_at = case when u.state = 'dead' or j.cancel_requested_at is not null then now() end,
+                   last_error = 'lease expired: the worker crashed, was killed or stopped heartbeating',
+                   lease_token = null, lease_expires_at = null, locked_by = null
+              from unnest($1::uuid[], $2::text[], $3::float8[]) as u(id, state, delay)
+             where j.id = u.id
+            returning j.id, j.attempt, j.started_at, j.last_error
+        )",
+            record_attempt!("expired", "ended.last_error")
+        ),
     )
     .bind(&verdicts.ids)
     .bind(&verdicts.states)
@@ -214,6 +231,7 @@ pub(crate) async fn reap_expired(pool: &PgPool, policy: &RetryPolicy, limit: u32
     tx.commit().await.map_err(db)?;
     Ok(reaped)
 }
+
 #[cfg(test)]
 mod tests {
     use super::sanitize_error;

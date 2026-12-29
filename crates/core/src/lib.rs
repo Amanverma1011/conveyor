@@ -5,7 +5,9 @@
 //! unit tested without a database. Adapters (Postgres) implement the port; the
 //! runtime and the HTTP API depend only on the port.
 
+mod attempt;
 mod claim;
+mod controls;
 mod cron_dow;
 mod cron_eval;
 mod cron_schedule;
@@ -13,6 +15,7 @@ mod cron_zone;
 mod cursor;
 mod error;
 mod fingerprint;
+mod group;
 mod job;
 mod new_job;
 mod presence;
@@ -20,12 +23,15 @@ mod retry;
 mod stats;
 mod store;
 
-pub use claim::{ClaimRequest, oldest_slots};
+pub use attempt::{Attempt, AttemptOutcome};
+pub use claim::{ClaimRequest, Claimed, oldest_slots};
+pub use controls::{Bucket, KindLimit, PauseTarget, QueueControls, validate_pause};
 pub use cron_schedule::{
     CronSchedule, NewCronSchedule, next_fire_after, normalize_cron_expr, same_fire_times,
 };
 pub use cursor::Cursor;
 pub use error::{CoreError, Result};
+pub use group::{GroupChange, GroupStats, validate_group_key};
 pub use job::{EnqueueOutcome, Heartbeat, Job, JobState, Lease, ListFilter, limits};
 pub use new_job::{NewJob, validate_queue_name};
 pub use presence::{Transport, WorkerSession};

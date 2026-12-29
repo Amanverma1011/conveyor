@@ -143,11 +143,14 @@ pub async fn enqueue_slow(store: &PgJobStore, q: &str, n: usize) -> Vec<Uuid> {
     ids
 }
 
-/// Awaits spawned tasks and returns their outputs, propagating panics.
+/// Awaits spawned tasks and returns their outputs, propagating panics. Collects them
+/// first: callers pass a lazy `map` that spawns, and awaiting while iterating would run
+/// the tasks one after another.
 pub async fn futures_join<T: Send + 'static>(
     tasks: impl IntoIterator<Item = tokio::task::JoinHandle<T>>,
 ) -> Vec<T> {
-    let mut out = Vec::new();
+    let tasks: Vec<_> = tasks.into_iter().collect();
+    let mut out = Vec::with_capacity(tasks.len());
     for task in tasks {
         out.push(task.await.expect("task panicked"));
     }

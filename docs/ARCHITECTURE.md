@@ -22,7 +22,7 @@ flowchart TB
         HB[Heartbeats]
     end
 
-    PG[(PostgreSQL<br/>jobs · cron_schedules · worker_sessions)]
+    PG[(PostgreSQL<br/>jobs · job_attempts · schedules<br/>worker_sessions · pauses · limits)]
     PROM[Prometheus]
     KEDA[KEDA]
 
@@ -197,9 +197,33 @@ feeds `conveyor_queue_unclaimed`.
 Workers from a release without this table do not announce themselves. During the
 first rollout their kinds count as unclaimed until the new workers are up.
 
-The kind filter runs on the rows the claim index returns. A large backlog of kinds
-nobody runs is therefore read on every claim: 36 ms with 200,000 such jobs ready
+Claims read only the kinds the worker has, each through its own part of the index, so a
+backlog of kinds nobody runs costs them nothing: 0.5 ms with 200,000 such jobs ready
 (PostgreSQL 18, Linux container).
+
+## Pauses and limits
+
+An operator can pause a queue, a kind or a group, and limit a kind's rate and how many
+of its jobs run at once. The claim reads both from the database:
+
+```mermaid
+sequenceDiagram
+    participant W as Worker claim loop
+    participant P as Postgres
+    W->>P: which kinds have limits? (remembered for 1 s)
+    alt none of this worker's kinds
+        W->>P: claim statement: skips paused kinds and groups
+    else some
+        W->>P: BEGIN; lock kind_limits rows (SKIP LOCKED); count running jobs
+        W->>P: claim statement with a cap per limited kind
+        W->>P: take the tokens; COMMIT
+        Note over W,P: nothing claimed but jobs are ready: retry when the next token is due
+    end
+```
+
+Jobs of a paused group are then parked by the maintenance loop (`settle_pauses`), which
+takes them out of the claim indexes, and returned when the group is resumed. ADR-025 has
+the reasons.
 
 ## Data model
 
@@ -212,6 +236,7 @@ jobs (
   priority smallint, attempt int, max_attempts int,
   run_at timestamptz, timeout_secs int,
   idempotency_key text, request_fingerprint text,
+  group_key text, parked boolean,
   lease_token uuid, lease_expires_at timestamptz, locked_by text,
   cancel_requested_at timestamptz,
   last_error text, created_at, started_at, finished_at,
@@ -229,12 +254,27 @@ worker_sessions (
   transport text check in (in_process, websocket),
   started_at timestamptz, last_seen_at timestamptz
 )
+
+job_attempts (
+  job_id uuid -> jobs on delete cascade, id bigint identity, attempt int, worker text,
+  started_at, finished_at, outcome text check in (succeeded, failed, expired, cancelled),
+  error text, pk (job_id, id)
+)
+
+pauses (queue text, scope text check in (queue, kind, group), name text, pk (all three))
+
+kind_limits (
+  queue text, kind text, rate_per_sec float8, burst int, max_running int,
+  tokens float8, refilled_at timestamptz, pk (queue, kind)
+)
 ```
 
 | Index | Serves | Why partial |
 |---|---|---|
-| `jobs_claim_idx (queue, priority desc, run_at, id) WHERE state='available'` | claim, KEDA query, ready/scheduled/lag gauges | Finished rows (the vast majority) are not in it, so claims stay fast as history grows |
-| `jobs_oldest_idx (queue, run_at, id) WHERE state='available'` | the share of each claim reserved for the oldest jobs | Only waiting jobs |
+| `jobs_kind_priority_idx (queue, kind, priority desc, run_at, id) WHERE state='available' AND NOT parked` | claim, KEDA query, ready/scheduled gauges | Finished rows (the vast majority) are not in it, so claims stay fast as history grows |
+| `jobs_kind_age_idx (queue, kind, run_at, id)`, same condition | the share of each claim reserved for the oldest jobs, lag gauge | Only waiting jobs |
+| `jobs_parked_idx (queue, group_key) WHERE state='available' AND parked` | returning the jobs of a resumed group | Only jobs of paused groups |
+| `jobs_group_idx (queue, group_key, state, created_at desc, id desc) WHERE group_key IS NOT NULL` | listing, counting, cancelling and retrying a group | Jobs without a group cost nothing |
 | `jobs_lease_idx (lease_expires_at) WHERE state='running'` | reaper | Only running jobs, typically a few hundred |
 | `jobs_idempotency_idx UNIQUE (queue, idempotency_key) WHERE key IS NOT NULL` | idempotent enqueue | Jobs without a key cost nothing |
 | `jobs_finished_idx (finished_at) WHERE state IN (finished states)` | purge | |
@@ -334,6 +374,7 @@ Metrics (Prometheus, `/metrics` on `:9090` of API and worker pods):
 | `conveyor_job_wait_seconds{queue}` | histogram | time from `run_at` to start: the user-visible delay |
 | `conveyor_worker_in_flight{queue}` | gauge | saturation per pod |
 | `conveyor_queue_ready / scheduled / running / dead{queue}` | gauge | backlog |
+| `conveyor_queue_paused{queue}` | gauge | due jobs held back by a pause; not part of ready or lag |
 | `conveyor_queue_lag_seconds{queue}` | gauge | age of the oldest ready job: the alerting metric |
 | `conveyor_queue_unclaimed{queue}` | gauge | ready jobs whose kind no live worker takes; refreshed every 15 s |
 | `conveyor_reaped_total`, `conveyor_cron_fired_total`, `conveyor_purged_total` | counter | maintenance health |

@@ -380,3 +380,61 @@ Merging green updates automatically would put code on `main` that nobody read. T
 workflow for it exists but runs only when the repository variable `ENABLE_AUTO_MERGE` is
 `true`, waits for every check, merges only the commit that was checked, and leaves major
 versions to a person.
+
+---
+
+## ADR-023: Attempts are recorded when they end, in the same statement
+
+A job row shows only its last error. `job_attempts` keeps one row per attempt. Writing
+it at the claim and updating it at the end would add two writes per attempt; the job row
+already holds the worker and start time of the running attempt, so one insert at the end
+is enough. It is part of the statement that ends the attempt, so a stale worker, whose
+update matches nothing, leaves no row.
+
+The cost is that insert: completing jobs one by one was about 16% slower in a
+micro-benchmark, a third of it for the foreign key that deletes the history with its job.
+
+---
+
+## ADR-024: Claims read each kind separately
+
+The first claim index had no kind. A claim walked past every ready job of kinds its
+worker does not handle: 36 ms with 200,000 of them. With `(queue, kind, priority, ...)`
+a claim reads only its own kinds and merges them by priority. The same case takes
+0.5 ms for one kind and 1.2 ms for twenty.
+
+Locking the full limit of every kind and keeping the best would hide the surplus from
+other workers for a moment. For several kinds the statement first reads, without locks,
+how the best jobs are spread, and locks that many of each.
+
+The statement is long enough that Postgres spent more time planning than running it. The
+pool therefore forces generic plans, which means every statement must be written so that
+one plan fits all values.
+
+---
+
+## ADR-025: Pauses and limits live in the database and are read by the claim
+
+Pushing settings to workers leaves a time in which some have the old ones. The claim
+statement reads `pauses` itself, so a pause holds for every claim that starts after it.
+A notification wakes workers on a resume.
+
+**Limits.** A limited kind has a row with a token bucket. A claim locks the row, counts
+what may start, claims, and takes the tokens in one transaction, so any number of workers
+together stay within the limit. Three details keep that cheap:
+
+- Queues without limits use the plain statement. Processes remember which kinds are
+  limited for a second; a stale memory is safe, because the statement leaves alone a
+  limited kind it got no allowance for.
+- A claim skips a limit row another claim holds, so other kinds never queue behind it.
+- A claim that finds jobs held back by a limit says when to try again, so a rate is used
+  up without waiting for the poll.
+
+A limit belongs to one kind in one queue. Retries count as starts. Jobs held back by a
+limit still count as ready, so they can scale workers up.
+
+**Paused groups.** A kind or a queue is skipped as a whole. The jobs of a paused group sit
+between others, and checking them one by one took 270 ms with 200,000 of them. The
+maintenance loop therefore parks them: a parked job is not in the claim indexes, and the
+claim is back to 0.7 ms. Parking is only about speed. Until it is done, and for jobs that
+arrive later, the check in the claim holds the pause.

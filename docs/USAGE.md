@@ -28,7 +28,8 @@ configured. Errors always look like:
   "max_attempts": 5,                  // 1..=100
   "timeout_secs": 300,                // 1..=86400; longest a single attempt may run
   "run_at": "2027-01-01T09:00:00Z",   // or "delay_secs": 60 (not both)
-  "idempotency_key": "welcome-42"     // or the Idempotency-Key header
+  "idempotency_key": "welcome-42",    // or the Idempotency-Key header
+  "group_key": "campaign-7"           // optional tenant, campaign or event, ≤ 128 bytes
 }
 ```
 
@@ -50,10 +51,11 @@ are rejected.
 | Route | Description |
 |---|---|
 | `GET /v1/jobs/{id}` | One job |
-| `GET /v1/jobs?queue=&state=&limit=&before=` | Newest first; pass `next_before` from the response as `before` for the next page. A cursor stays valid after its job is purged |
+| `GET /v1/jobs/{id}/attempts` | Every attempt, oldest first: `attempt`, `worker`, `started_at`, `finished_at`, `outcome` (`succeeded`, `failed`, `expired`, `cancelled`) and `error`. The last one has no outcome while it runs. Deleted with the job |
+| `GET /v1/jobs?queue=&state=&group_key=&limit=&before=` | Newest first; `group_key` needs `queue`; pass `next_before` from the response as `before` for the next page. A cursor stays valid after its job is purged |
 | `POST /v1/jobs/{id}/cancel` | Cancel a job. `200` if it had not started. `202` if it is running: the worker stops the handler at its next heartbeat (within about 3 s) and the job ends `cancelled`, unless it finishes first. `409` if it already ended |
 | `POST /v1/jobs/{id}/retry` | Requeue a dead job with a fresh attempt budget |
-| `GET /v1/queues/{queue}/stats` | `ready`, `scheduled`, `running`, `succeeded`, `dead`, `cancelled`, `oldest_ready_age_secs` |
+| `GET /v1/queues/{queue}/stats` | `ready`, `paused`, `scheduled`, `running`, `succeeded`, `dead`, `cancelled`, `oldest_ready_age_secs` |
 | `GET /v1/schedules` | All cron schedules |
 | `PUT /v1/schedules/{name}` | Create or replace: `{"queue","kind","payload","cron","enabled","timezone","priority","max_attempts","timeout_secs"}`; `queue`, `kind` and `cron` are required. `cron` is 5-field (`*/5 * * * *`) or 6-field with a leading seconds field. `timezone` is an IANA name (default `UTC`). Around daylight saving changes a time of day still fires once a day, and an every-hour schedule keeps its interval. Days of the week use standard numbering: 0-6 with Sunday = 0, 7 also Sunday, or names (`mon-fri`). If both day-of-month and day-of-week are restricted, a time must match both |
 | `DELETE /v1/schedules/{name}` | Remove a schedule |
@@ -62,6 +64,52 @@ are rejected.
 | `GET /readyz` | Readiness, no auth, pings the database |
 
 `/metrics` (Prometheus) is served on a separate port, `--metrics-bind`, never on the API port.
+
+### Groups
+
+Jobs enqueued with the same `group_key` in one queue can be handled together. Encode the
+key in the URL (`tenant 7/a` becomes `tenant%207%2Fa`). Jobs made by a schedule have no
+group.
+
+| Route | Description |
+|---|---|
+| `GET /v1/queues/{queue}/groups/{group}/stats` | Jobs by state |
+| `POST /v1/queues/{queue}/groups/{group}/cancel` | Cancels waiting jobs (`changed`) and asks running ones to stop (`requested`) |
+| `POST /v1/queues/{queue}/groups/{group}/retry` | Requeues dead jobs with a fresh attempt budget |
+| `POST /v1/queues/{queue}/groups/{group}/pause` and `/resume` | See below |
+
+Cancel and retry handle up to 10,000 jobs per call. Repeat while the reply says
+`"more": true`.
+
+### Pausing
+
+| Route | Holds back |
+|---|---|
+| `POST /v1/queues/{queue}/pause` and `/resume` | The whole queue |
+| `POST /v1/queues/{queue}/kinds/{kind}/pause` and `/resume` | One kind |
+| `POST /v1/queues/{queue}/groups/{group}/pause` and `/resume` | One group |
+
+They answer `204`, also if nothing changed. No restart is needed: a pause holds for every
+claim that starts after it. Jobs already running go on, and new jobs can still be
+enqueued. A resumed group of more than 5,000 jobs comes back in steps, up to 50,000 a
+second for each API replica.
+
+### Limits per kind: `PUT /v1/queues/{queue}/kinds/{kind}/limits`
+
+```json
+{
+  "rate_per_sec": 20,   // attempts started per second, 0.001..=100000; retries count
+  "burst": 5,           // most started at once; default one second's worth, at least 1
+  "max_running": 3      // most running at the same time
+}
+```
+
+At least one of `rate_per_sec` and `max_running` is required. The limits hold over all
+workers together, Rust and WebSocket. `DELETE` on the same path removes them. A new limit
+reaches jobs of that kind within a second. A job counts as running until its worker ends
+it or its lease is taken back, so after a crash a slot is free again only then.
+
+`GET /v1/queues/{queue}/controls` shows everything that is paused or limited.
 
 ## Writing handlers
 

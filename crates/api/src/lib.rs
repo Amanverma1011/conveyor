@@ -4,6 +4,7 @@
 //! in without touching a handler. Cross-cutting concerns live in layers: request
 //! ids, tracing, body size limit, timeout and bearer-token auth.
 
+mod controls;
 mod dto;
 mod error;
 mod routes;
@@ -65,9 +66,11 @@ pub fn router<S: JobStore>(state: AppState<S>) -> Router {
             post(routes::enqueue_batch::<S>).layer(DefaultBodyLimit::max(MAX_BATCH_BODY_BYTES)),
         )
         .route("/jobs/{id}", get(routes::get_job::<S>))
+        .route("/jobs/{id}/attempts", get(routes::list_attempts::<S>))
         .route("/jobs/{id}/cancel", post(routes::cancel_job::<S>))
         .route("/jobs/{id}/retry", post(routes::retry_job::<S>))
         .route("/queues/{queue}/stats", get(routes::queue_stats::<S>))
+        .nest("/queues/{queue}", controls::routes::<S>())
         .route("/schedules", get(routes::list_schedules::<S>))
         .route("/workers/connect", get(ws::connect::<S>))
         .route(

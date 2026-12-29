@@ -26,6 +26,12 @@ Nothing has been released yet: there is no version tag, and the workspace versio
 - `--oldest-percent` (default 10): a share of each claim goes to the oldest ready jobs,
   so urgent jobs cannot starve the rest.
 - `conveyor_queue_unclaimed`: ready jobs whose kind no live worker can run.
+- Attempt history: `GET /v1/jobs/{id}/attempts` lists every attempt with its worker,
+  times, outcome and error.
+- Groups: an optional `group_key` per job, with routes to list, count, cancel, retry and
+  pause all jobs of a group.
+- Pausing a queue, a kind or a group while workers run, and `conveyor_queue_paused`.
+- Limits per kind over all workers: rate with burst, and jobs running at once.
 - Alert rules and dashboard queries in `deploy/monitoring`.
 - `cargo docker-build` and `cargo docker-push`, an `.env.example`, and a dependency
   layer in the image build.
@@ -45,6 +51,9 @@ Nothing has been released yet: there is no version tag, and the workspace versio
 - Workers claim only kinds they have a handler for. A job of an unknown kind waits with
   its attempts intact.
 - List cursors hold a position, so they stay valid after the job is purged.
+- Claims read each kind through its own part of the index, so a large backlog of kinds a
+  worker cannot run no longer slows it down.
+- Autoscaling counts `ready_jobs('<queue>')`, which leaves out paused jobs.
 - Job ids are UUID v7.
 - Invalid settings are reported by flag name at startup, before connecting.
 - Rust 1.94 is required; sqlx is 0.9; `time` and a built-in evaluator replace `chrono`

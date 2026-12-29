@@ -5,12 +5,16 @@
 //! partial unique index makes enqueue idempotent, and `LISTEN`/`NOTIFY` wakes idle
 //! workers without polling. No Redis, no `ZooKeeper`, no leader election.
 
+mod attempts;
 mod batch;
 mod claim;
+mod controls;
 mod enqueue;
+mod groups;
 mod jobs;
 mod lease;
 mod legacy_cron;
+mod limits;
 mod listener;
 mod presence;
 mod rows;
@@ -59,10 +63,16 @@ pub async fn connect(config: &PoolConfig) -> Result<PgPool, sqlx::Error> {
         .url
         .parse::<PgConnectOptions>()?
         .application_name("conveyor")
-        .options([(
-            "statement_timeout",
-            format!("{}ms", config.statement_timeout.as_millis()),
-        )])
+        .options([
+            (
+                "statement_timeout",
+                format!("{}ms", config.statement_timeout.as_millis()),
+            ),
+            // every statement is written so that one plan fits all values. Left to
+            // itself, Postgres plans the claim again each time, which takes longer than
+            // running it
+            ("plan_cache_mode", "force_generic_plan".to_owned()),
+        ])
         // every statement starts with a `--sql name` line, which sqlx logs as its
         // summary: debug logs name and time every query, and anything over
         // SLOW_STATEMENT is a warning

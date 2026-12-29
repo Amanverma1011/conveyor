@@ -12,8 +12,9 @@
 > laptop it drains about 11,000 jobs a second with under 5 ms p99 pickup latency, and the
 > benchmark verifies zero duplicate executions."
 
-The throughput was measured before a tenth of each claim went to the oldest jobs; that
-cost about 15% on empty jobs (ADR-020). Say so if asked.
+The throughput was measured before a tenth of each claim went to the oldest jobs and
+before attempts were recorded; each cost about 15% on empty jobs (ADR-020, ADR-023). Say
+so if asked.
 
 Then stop and let them pick a thread.
 
@@ -123,6 +124,19 @@ Each keyed job stores a hash of the request. The same request gets the original 
 back; a different one gets `409`. Returning the old job would hide the bug: the caller
 would think the second job was enqueued (ADR-018).
 
+### 14. How does a rate limit hold across 20 workers?
+The limit is a token bucket in one database row per kind. A claim locks the row, refills
+it by the database clock, claims at most that many jobs, and takes the tokens before it
+commits, so two workers can never spend the same token. Concurrency limits work the same
+way with a count of running jobs. Only claims of a limited kind queue up, and a claim that
+has other work skips a busy row instead of waiting. *Proof:* `tests/limits.rs`; without
+the row lock, 22 jobs ran under a limit of 7 (ADR-025).
+
+### 15. How do you know the limit tests would catch a race?
+They fail without the lock. With the row lock taken out of the claim, 22 jobs ran under a
+limit of 7 and 116 started where 91 were allowed. The claims start behind a barrier, each
+from a store of its own, like separate processes.
+
 ## Code-quality talking points
 
 - **Hexagonal layout.** The `JobStore` trait lives in `core`; the runtime and API are
@@ -150,9 +164,8 @@ would think the second job was enqueued (ADR-018).
 | Table bloat? | Each job is updated 2–3 times. Autovacuum at 2% for `jobs`, partial indexes so the claim path ignores dead history, batched purge after retention |
 | A poison job that always crashes the worker process? | It burns its attempts via lease expiry and ends up dead, visible in `conveyor_queue_dead`. In-process panics are already caught |
 | Priority starvation? | A tenth of each claim is taken oldest first whatever the priority, from its own partial index. Ageing would need constant updates or an expression no index can serve (ADR-020). Separate queues per class also work |
-| Fairness between tenants? | Queue per tenant tier or a per-tenant concurrency cap; out of scope now |
+| Fairness between tenants? | A group per tenant can be paused or cancelled alone; limits are per kind, so a noisy tenant needs its own queue |
 | Why not hold the row lock while the job runs? | One connection per running job and long transactions blocking vacuum (ADR-004) |
-| How would you add rate limiting per kind? | A token bucket per kind in the claim path, or a `concurrency_limit` per kind checked against running counts |
 | How do you test concurrency? | Integration tests against real Postgres with many concurrent tasks: claimers, idempotent enqueues, cron schedulers; plus the benchmark's exactly-once check |
 
 ## What I'd build next
@@ -161,7 +174,6 @@ None of this exists yet.
 
 1. Batched completions plus async commit, measured with `conveyor bench` on a quieter
    machine than a laptop (drain measured at 10.4k–11.5k jobs/s here, but runs vary).
-2. Per-kind concurrency limits and rate limits.
-3. A live dashboard over WebSocket: stats coalesced into 1 s windows, catch-up then
+2. A live dashboard over WebSocket: stats coalesced into 1 s windows, catch-up then
    live, with replay that tolerates late commits.
-4. Job dependencies (run B after A) via a `depends_on` column.
+3. Job dependencies (run B after A) via a `depends_on` column.

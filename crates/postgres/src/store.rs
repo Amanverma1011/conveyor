@@ -1,25 +1,31 @@
 use std::time::Duration;
 
 use conveyor_core::{
-    ClaimRequest, CoreError, CronSchedule, EnqueueOutcome, FailureOutcome, Heartbeat, Job,
-    JobStore, Lease, ListFilter, NewCronSchedule, NewJob, QueueGauges, QueueStats, Result,
+    Attempt, ClaimRequest, Claimed, CoreError, CronSchedule, EnqueueOutcome, FailureOutcome,
+    GroupChange, GroupStats, Heartbeat, Job, JobStore, KindLimit, Lease, ListFilter,
+    NewCronSchedule, NewJob, PauseTarget, QueueControls, QueueGauges, QueueStats, Result,
     RetryPolicy, WorkerSession,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::limits::LimitedKinds;
 use crate::listener::NOTIFY_CHANNEL;
-use crate::{batch, claim, enqueue, jobs, lease, presence, schedules};
+use crate::{attempts, batch, claim, controls, enqueue, groups, jobs, lease, presence, schedules};
 
 #[derive(Clone)]
 pub struct PgJobStore {
     pool: PgPool,
+    limited: LimitedKinds,
 }
 
 impl PgJobStore {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            limited: LimitedKinds::default(),
+        }
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -74,12 +80,16 @@ impl JobStore for PgJobStore {
         jobs::get(&self.pool, id).await
     }
 
+    async fn attempts(&self, id: Uuid) -> Result<Vec<Attempt>> {
+        attempts::list(&self.pool, id).await
+    }
+
     async fn list(&self, filter: ListFilter) -> Result<Vec<Job>> {
         jobs::list(&self.pool, filter).await
     }
 
-    async fn claim_with<'a>(&'a self, request: ClaimRequest<'a>) -> Result<Vec<Job>> {
-        claim::claim(&self.pool, &request).await
+    async fn claim_with<'a>(&'a self, request: ClaimRequest<'a>) -> Result<Claimed> {
+        claim::claim(&self.pool, &self.limited, &request).await
     }
 
     async fn heartbeat(&self, lease: Lease, lease_for: Duration) -> Result<Heartbeat> {
@@ -106,16 +116,56 @@ impl JobStore for PgJobStore {
         jobs::requeue_dead(&self.pool, id).await
     }
 
+    async fn group_stats(&self, queue: &str, group: &str) -> Result<GroupStats> {
+        groups::stats(&self.pool, queue, group).await
+    }
+
+    async fn cancel_group(&self, queue: &str, group: &str) -> Result<GroupChange> {
+        groups::cancel(&self.pool, queue, group).await
+    }
+
+    async fn retry_group(&self, queue: &str, group: &str) -> Result<GroupChange> {
+        groups::retry(&self.pool, queue, group).await
+    }
+
+    async fn pause(&self, queue: &str, target: &PauseTarget) -> Result<()> {
+        controls::pause(&self.pool, queue, target).await
+    }
+
+    async fn resume(&self, queue: &str, target: &PauseTarget) -> Result<()> {
+        controls::resume(&self.pool, queue, target).await
+    }
+
+    async fn settle_pauses(&self, limit: u32) -> Result<u64> {
+        controls::settle(&self.pool, limit).await
+    }
+
+    async fn set_kind_limit(&self, queue: &str, limit: KindLimit) -> Result<KindLimit> {
+        let limit = controls::set_limit(&self.pool, queue, limit).await?;
+        self.limited.forget(queue);
+        Ok(limit)
+    }
+
+    async fn clear_kind_limit(&self, queue: &str, kind: &str) -> Result<()> {
+        controls::clear_limit(&self.pool, queue, kind).await?;
+        self.limited.forget(queue);
+        Ok(())
+    }
+
+    async fn controls(&self, queue: &str) -> Result<QueueControls> {
+        controls::get(&self.pool, queue).await
+    }
+
     async fn reap_expired(&self, policy: &RetryPolicy, limit: u32) -> Result<u64> {
         lease::reap_expired(&self.pool, policy, limit).await
     }
 
     async fn purge_finished(&self, older_than: Duration, limit: u32) -> Result<u64> {
-        jobs::purge(&self.pool, &["succeeded", "cancelled"], older_than, limit).await
+        jobs::purge(&self.pool, jobs::PURGE_DONE, older_than, limit).await
     }
 
     async fn purge_dead(&self, older_than: Duration, limit: u32) -> Result<u64> {
-        jobs::purge(&self.pool, &["dead"], older_than, limit).await
+        jobs::purge(&self.pool, jobs::PURGE_DEAD, older_than, limit).await
     }
 
     async fn stats(&self, queue: &str) -> Result<QueueStats> {

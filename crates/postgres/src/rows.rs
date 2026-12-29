@@ -53,7 +53,9 @@ macro_rules! job_columns {
             $t,
             "request_fingerprint, ",
             $t,
-            "cancel_requested_at",
+            "cancel_requested_at, ",
+            $t,
+            "group_key",
         )
     };
 }
@@ -81,6 +83,7 @@ pub(crate) struct JobRow {
     finished_at: Option<OffsetDateTime>,
     pub(crate) request_fingerprint: Option<String>,
     cancel_requested_at: Option<OffsetDateTime>,
+    group_key: Option<String>,
 }
 
 impl JobRow {
@@ -107,6 +110,7 @@ impl TryFrom<JobRow> for Job {
             run_at: row.run_at,
             timeout_secs: row.timeout_secs,
             idempotency_key: row.idempotency_key,
+            group_key: row.group_key,
             lease_token: row.lease_token,
             lease_expires_at: row.lease_expires_at,
             locked_by: row.locked_by,

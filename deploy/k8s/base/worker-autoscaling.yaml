@@ -3,7 +3,8 @@
 #
 # KEDA runs this query every pollingInterval and sets
 #   desired replicas = ceil(ready jobs / targetQueryValue)
-# The query hits the partial index jobs_claim_idx, so it stays cheap at any table size.
+# The query reads only waiting jobs, through a partial index, and leaves out paused ones:
+# more workers would not run them.
 # Requires KEDA (https://keda.sh) in the cluster; see docs/DEPLOY.md.
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
@@ -35,8 +36,7 @@ spec:
         # Read from the worker container's env (the conveyor-secrets Secret).
         connectionFromEnv: DATABASE_URL
         query: >-
-          SELECT COUNT(*) FROM jobs
-          WHERE queue = 'default' AND state = 'available' AND run_at <= now()
+          SELECT COUNT(*) FROM ready_jobs('default')
         # One replica per 200 ready jobs (32 concurrency x ~6 jobs of headroom).
         targetQueryValue: "200"
         activationTargetQueryValue: "0"

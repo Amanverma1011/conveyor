@@ -10,6 +10,7 @@ pub mod limits {
     pub const MAX_QUEUE_LEN: usize = 64;
     pub const MAX_KIND_LEN: usize = 128;
     pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 255;
+    pub const MAX_GROUP_KEY_LEN: usize = 128;
     pub const MAX_PAYLOAD_BYTES: usize = 256 * 1024;
     pub const PRIORITY_RANGE: std::ops::RangeInclusive<i16> = -100..=100;
     pub const MAX_ATTEMPTS_RANGE: std::ops::RangeInclusive<i32> = 1..=100;
@@ -18,6 +19,10 @@ pub mod limits {
     pub const DEFAULT_TIMEOUT_SECS: i32 = 300;
     /// Most jobs in one batch enqueue.
     pub const MAX_BATCH: usize = 500;
+    /// Range of a kind's `rate_per_sec`.
+    pub const RATE_RANGE: std::ops::RangeInclusive<f64> = 0.001..=100_000.0;
+    /// Largest `burst` and `max_running` of a kind.
+    pub const MAX_LIMIT: i32 = 1_000_000;
     pub const MAX_LIST_LIMIT: u32 = 500;
     /// Longest relative start delay, the range of the API's `delay_secs`.
     pub const MAX_DELAY_SECS: u64 = u32::MAX as u64;
@@ -109,6 +114,9 @@ pub struct Job {
     pub run_at: OffsetDateTime,
     pub timeout_secs: i32,
     pub idempotency_key: Option<String>,
+    /// Tenant, campaign or event the job belongs to.
+    #[serde(default)]
+    pub group_key: Option<String>,
     pub lease_token: Option<Uuid>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub lease_expires_at: Option<OffsetDateTime>,
@@ -195,6 +203,8 @@ impl EnqueueOutcome {
 pub struct ListFilter {
     pub queue: Option<String>,
     pub state: Option<JobState>,
+    /// Needs `queue`: a group belongs to one queue.
+    pub group_key: Option<String>,
     pub before: Option<Cursor>,
     pub limit: u32,
 }

@@ -15,6 +15,8 @@ pub struct MaintenanceConfig {
     pub interval: Duration,
     pub reap_batch: u32,
     pub cron_batch: u32,
+    /// Jobs of paused or resumed groups moved at once.
+    pub settle_batch: u32,
     /// Succeeded and cancelled jobs older than this are deleted.
     pub retention: Duration,
     /// Dead jobs older than this are deleted, and counted in `conveyor_purged_total`.
@@ -37,6 +39,7 @@ impl Default for MaintenanceConfig {
             interval: Duration::from_secs(1),
             reap_batch: 500,
             cron_batch: 100,
+            settle_batch: 5_000,
             retention: Duration::from_hours(7 * 24),
             dead_retention: Some(Duration::from_hours(30 * 24)),
             purge_batch: 5_000,
@@ -66,6 +69,7 @@ pub async fn run_maintenance<S: JobStore>(
         tick += 1;
         reap(store.as_ref(), &config).await;
         fire_cron(store.as_ref(), &config).await;
+        settle_pauses(store.as_ref(), &config).await;
         if tick.is_multiple_of(u64::from(config.purge_every.max(1))) {
             purge(store.as_ref(), &config).await;
         }
@@ -96,6 +100,22 @@ async fn reap<S: JobStore>(store: &S, config: &MaintenanceConfig) {
             }
             Err(error) => {
                 tracing::error!(%error, "reaper failed");
+                return;
+            }
+        }
+    }
+}
+
+/// Most batches of jobs moved for paused or resumed groups in one tick.
+const MAX_SETTLE_BATCHES_PER_TICK: u32 = 10;
+
+async fn settle_pauses<S: JobStore>(store: &S, config: &MaintenanceConfig) {
+    for _ in 0..MAX_SETTLE_BATCHES_PER_TICK {
+        match store.settle_pauses(config.settle_batch).await {
+            Ok(moved) if moved < u64::from(config.settle_batch) => return,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(%error, "could not settle paused groups");
                 return;
             }
         }
@@ -149,6 +169,8 @@ async fn observe<S: JobStore>(store: &S, config: &MaintenanceConfig) {
                 let label = queue.clone();
                 metrics::gauge!("conveyor_queue_ready", "queue" => label.clone())
                     .set(stats.ready as f64);
+                metrics::gauge!("conveyor_queue_paused", "queue" => label.clone())
+                    .set(stats.paused as f64);
                 metrics::gauge!("conveyor_queue_scheduled", "queue" => label.clone())
                     .set(stats.scheduled as f64);
                 metrics::gauge!("conveyor_queue_running", "queue" => label.clone())
