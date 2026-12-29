@@ -139,7 +139,7 @@ export class Client {
     async #send(method: string, path: string, json?: unknown): Promise<Response> {
         const headers: Record<string, string> = { authorization: `Bearer ${this.#apiKey}` }
         const init: RequestInit = { method, headers, redirect: 'manual' }
-        if (json !== undefined) {
+        if (json != undefined) {
             headers['content-type'] = 'application/json'
             init.body = JSON.stringify(json)
         }
