@@ -8,6 +8,7 @@
 mod attempts;
 mod batch;
 mod claim;
+mod completions;
 mod controls;
 mod enqueue;
 mod groups;
@@ -17,6 +18,7 @@ mod lease;
 mod legacy_cron;
 mod limits;
 mod listener;
+mod operator;
 mod presence;
 mod rows;
 mod schedules;

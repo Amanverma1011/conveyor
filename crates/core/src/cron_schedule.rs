@@ -23,6 +23,10 @@ pub struct CronSchedule {
     pub priority: i16,
     pub max_attempts: i32,
     pub timeout_secs: i32,
+    /// Each tick waits a random time up to this many seconds, so that schedules for the
+    /// same minute do not all start at once.
+    #[serde(default)]
+    pub jitter_secs: i16,
     pub enabled: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub next_run_at: OffsetDateTime,
@@ -42,6 +46,8 @@ pub struct NewCronSchedule {
     pub priority: i16,
     pub max_attempts: i32,
     pub timeout_secs: i32,
+    /// Longest random delay of a tick, 0 to 10 seconds.
+    pub jitter_secs: i16,
     pub enabled: bool,
 }
 
@@ -64,6 +70,7 @@ impl NewCronSchedule {
             priority: 0,
             max_attempts: limits::DEFAULT_MAX_ATTEMPTS,
             timeout_secs: limits::DEFAULT_TIMEOUT_SECS,
+            jitter_secs: 0,
             enabled: true,
         }
     }
@@ -92,6 +99,12 @@ impl NewCronSchedule {
         validate_queue_name(&self.queue)?;
         self.job().validate()?;
         cron_zone::find(&self.timezone)?;
+        if !limits::JITTER_SECS_RANGE.contains(&self.jitter_secs) {
+            return Err(CoreError::validation(format!(
+                "jitter_secs must be in {:?}",
+                limits::JITTER_SECS_RANGE
+            )));
+        }
         if self.cron.contains('\0') {
             return Err(CoreError::validation(
                 "cron must not contain NUL characters",

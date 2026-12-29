@@ -3,6 +3,7 @@
 use std::fmt;
 use std::future::Future;
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -144,7 +145,7 @@ impl KeySecret {
     /// What the store keeps. The secret has 256 random bits, so one fast hash is
     /// enough: a slow one only helps secrets that can be guessed.
     pub fn hash(&self) -> KeyHash {
-        KeyHash(hex(&Sha256::digest(self.0.as_bytes())))
+        KeyHash::of(&self.0)
     }
 }
 
@@ -160,6 +161,16 @@ impl fmt::Debug for KeySecret {
 pub struct KeyHash(String);
 
 impl KeyHash {
+    /// Of any secret text, such as the root token.
+    pub fn of(secret: &str) -> Self {
+        Self(hex(&Sha256::digest(secret.as_bytes())))
+    }
+
+    /// Reads back what [`KeyHash::as_str`] gave.
+    pub fn from_stored(hash: String) -> Self {
+        Self(hash)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -174,7 +185,23 @@ fn hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Stores API keys. Separate from [`crate::JobStore`] because workers that share the
+/// What a dashboard login was made with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Login {
+    Key(Uuid),
+    /// Hash of the root token at that time.
+    Root(KeyHash),
+}
+
+/// A valid dashboard login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Session {
+    Key(ApiKey),
+    /// The caller checks that the root token is still the same.
+    Root(KeyHash),
+}
+
+/// Stores API keys and dashboard logins. Separate from [`crate::JobStore`] because workers that share the
 /// database never need it.
 pub trait KeyStore: Send + Sync + 'static {
     fn create_key(
@@ -193,6 +220,19 @@ pub trait KeyStore: Send + Sync + 'static {
     fn authenticate(&self, hash: &KeyHash) -> impl Future<Output = Result<Option<ApiKey>>> + Send;
 
     fn key_is_active(&self, id: Uuid) -> impl Future<Output = Result<bool>> + Send;
+
+    /// Remembers a dashboard login for `ttl` under the hash of the browser's token.
+    fn create_session(
+        &self,
+        token: &KeyHash,
+        login: &Login,
+        ttl: Duration,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Who logged in with this token, unless the login expired or its key was revoked.
+    fn session(&self, token: &KeyHash) -> impl Future<Output = Result<Option<Session>>> + Send;
+
+    fn delete_session(&self, token: &KeyHash) -> impl Future<Output = Result<()>> + Send;
 
     /// Whether any admin key could still log in.
     fn has_admin_key(&self) -> impl Future<Output = Result<bool>> + Send;

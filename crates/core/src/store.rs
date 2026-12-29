@@ -104,7 +104,8 @@ pub trait JobStore: Send + Sync + 'static {
         outcome: FailureOutcome,
     ) -> impl Future<Output = Result<()>> + Send;
 
-    /// Cancels a job that is not running and not finished.
+    /// Cancels a job that has not succeeded. A running one is stopped by its worker at the
+    /// next heartbeat; a dead one leaves the dead list.
     fn cancel(&self, id: Uuid) -> impl Future<Output = Result<Job>> + Send;
 
     /// Moves a dead job back to `available` with a fresh attempt budget.

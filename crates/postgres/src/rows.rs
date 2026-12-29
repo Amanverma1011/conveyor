@@ -136,6 +136,14 @@ pub(crate) fn into_jobs(rows: Vec<JobRow>) -> Result<Vec<Job>, CoreError> {
     rows.into_iter().map(Job::try_from).collect()
 }
 
+/// The columns of [`ScheduleRow`], named for the same reason as [`job_columns`].
+macro_rules! schedule_columns {
+    () => {
+        "name, queue, kind, payload, cron, cron_source, timezone, priority, max_attempts, timeout_secs, jitter_secs, enabled, next_run_at, last_enqueued_at"
+    };
+}
+pub(crate) use schedule_columns;
+
 #[derive(sqlx::FromRow)]
 pub(crate) struct ScheduleRow {
     pub name: String,
@@ -150,6 +158,7 @@ pub(crate) struct ScheduleRow {
     pub priority: i16,
     pub max_attempts: i32,
     pub timeout_secs: i32,
+    pub jitter_secs: i16,
     pub enabled: bool,
     pub next_run_at: OffsetDateTime,
     pub last_enqueued_at: Option<OffsetDateTime>,
@@ -172,6 +181,7 @@ impl From<ScheduleRow> for CronSchedule {
             priority: row.priority,
             max_attempts: row.max_attempts,
             timeout_secs: row.timeout_secs,
+            jitter_secs: row.jitter_secs,
             enabled: row.enabled,
             next_run_at: row.next_run_at,
             last_enqueued_at: row.last_enqueued_at,

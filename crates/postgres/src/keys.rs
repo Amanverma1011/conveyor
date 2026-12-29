@@ -1,11 +1,13 @@
 //! API keys.
 
-use conveyor_core::{ApiKey, CoreError, KeyHash, KeyStore, NewApiKey, Result};
+use std::time::Duration;
+
+use conveyor_core::{ApiKey, CoreError, KeyHash, KeyStore, Login, NewApiKey, Result, Session};
 use sqlx::PgPool;
 use sqlx::types::time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::store::{PgJobStore, db};
+use crate::store::{PgJobStore, db, secs};
 
 #[derive(sqlx::FromRow)]
 struct KeyRow {
@@ -119,6 +121,71 @@ impl KeyStore for PgJobStore {
         .fetch_one(self.pool())
         .await
         .map_err(db)
+    }
+
+    async fn create_session(&self, token: &KeyHash, login: &Login, ttl: Duration) -> Result<()> {
+        let (key_id, root_hash) = match login {
+            Login::Key(id) => (Some(*id), None),
+            Login::Root(hash) => (None, Some(hash.as_str())),
+        };
+        // logins are rare, so each one also removes those that expired
+        sqlx::query(
+            r"
+            --sql create dashboard session
+            with expired as (delete from dashboard_sessions where expires_at < now())
+            insert into dashboard_sessions (token_hash, key_id, root_hash, expires_at)
+            values ($1, $2, $3, now() + make_interval(secs => $4))
+            ",
+        )
+        .bind(token.as_str())
+        .bind(key_id)
+        .bind(root_hash)
+        .bind(secs(ttl))
+        .execute(self.pool())
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn session(&self, token: &KeyHash) -> Result<Option<Session>> {
+        let login: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
+            r"
+            --sql dashboard session
+            select key_id, root_hash from dashboard_sessions
+            where token_hash = $1 and expires_at > now()
+            ",
+        )
+        .bind(token.as_str())
+        .fetch_optional(self.pool())
+        .await
+        .map_err(db)?;
+        match login {
+            None => Ok(None),
+            Some((_, Some(hash))) => Ok(Some(Session::Root(KeyHash::from_stored(hash)))),
+            Some((key_id, None)) => {
+                let key: Option<KeyRow> = sqlx::query_as(
+                    r"
+                    --sql key of a dashboard session
+                    select id, name, role, queues, rate_per_sec, created_at, last_used_at, revoked_at
+                    from api_keys where id = $1 and revoked_at is null
+                    ",
+                )
+                .bind(key_id)
+                .fetch_optional(self.pool())
+                .await
+                .map_err(db)?;
+                key.map(|key| key.try_into().map(Session::Key)).transpose()
+            }
+        }
+    }
+
+    async fn delete_session(&self, token: &KeyHash) -> Result<()> {
+        sqlx::query("delete from dashboard_sessions where token_hash = $1")
+            .bind(token.as_str())
+            .execute(self.pool())
+            .await
+            .map_err(db)?;
+        Ok(())
     }
 
     async fn has_admin_key(&self) -> Result<bool> {

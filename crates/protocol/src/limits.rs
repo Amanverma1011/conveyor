@@ -18,6 +18,12 @@ pub const RATE_RANGE: std::ops::RangeInclusive<f64> = 0.001..=100_000.0;
 /// Largest `burst` and `max_running` of a kind.
 pub const MAX_LIMIT: i32 = 1_000_000;
 pub const MAX_LIST_LIMIT: u32 = 500;
+/// Most queues an overview shows.
+pub const MAX_QUEUES_LISTED: i64 = 200;
+/// Most connected workers an overview shows.
+pub const MAX_WORKERS_LISTED: i64 = 500;
+/// Longest random delay of a schedule's tick.
+pub const JITTER_SECS_RANGE: std::ops::RangeInclusive<i16> = 0..=10;
 pub const MAX_KEY_NAME_LEN: usize = 64;
 /// Most queues one API key can be limited to.
 pub const MAX_KEY_QUEUES: usize = 100;

@@ -114,6 +114,8 @@ pub struct ListFilter {
     pub state: Option<JobState>,
     /// Needs `queue`: a group belongs to one queue.
     pub group_key: Option<String>,
+    /// Needs `queue`.
+    pub kind: Option<String>,
     pub before: Option<Cursor>,
     pub limit: u32,
 }

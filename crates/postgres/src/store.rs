@@ -10,6 +10,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::completions::Completions;
 use crate::limits::LimitedKinds;
 use crate::listener::NOTIFY_CHANNEL;
 use crate::{attempts, batch, claim, controls, enqueue, groups, jobs, lease, presence, schedules};
@@ -18,11 +19,14 @@ use crate::{attempts, batch, claim, controls, enqueue, groups, jobs, lease, pres
 pub struct PgJobStore {
     pool: PgPool,
     limited: LimitedKinds,
+    completions: Completions,
 }
 
 impl PgJobStore {
+    /// Must be called on a Tokio runtime: it starts the tasks that write completions.
     pub fn new(pool: PgPool) -> Self {
         Self {
+            completions: Completions::start(&pool),
             pool,
             limited: LimitedKinds::default(),
         }
@@ -101,7 +105,7 @@ impl JobStore for PgJobStore {
     }
 
     async fn complete(&self, lease: Lease) -> Result<()> {
-        lease::complete(&self.pool, lease).await
+        self.completions.complete(lease).await
     }
 
     async fn fail(&self, lease: Lease, error: &str, outcome: FailureOutcome) -> Result<()> {
